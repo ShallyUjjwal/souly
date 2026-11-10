@@ -1,0 +1,12 @@
+export function test() {
+  return (
+    <div className={cn(
+  "w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors",
+  selected === r.id
+    ? "border-border-strong bg-surface-muted"
+    : "border-border hover:bg-surface-muted/60",
+  )}
+>
+</div>
+  );
+}

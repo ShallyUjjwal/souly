@@ -1,0 +1,347 @@
+import re
+
+path = "src/components/reports/report-components.tsx"
+src = open(path, encoding="utf-8").read().replace("\r\n", "\n")
+
+
+def rep(old, new, count=1):
+    global src
+    assert old in src, "NOT FOUND: " + old[:80]
+    src = src.replace(old, new, count)
+
+# 1) add formatNumber import
+rep(
+    'import { formatCompact } from "@/lib/format";',
+    'import { formatCompact, formatNumber } from "@/lib/format";',
+)
+
+# 2) KpiBody - add value prop
+rep(
+    '''function KpiBody({ block }: { block: ReportBlockRendered }) {
+  const result = block.analysis?.result ?? null;''',
+    '''function KpiBody({ block, value }: { block: ReportBlockRendered; value?: string | number | null }) {
+  const result = block.analysis?.result ?? null;''',
+)
+
+# 3) text block body now handles conclusion too (no-op for us, skip)
+
+# 4) replace the analysis-backed block return block
+old_block = '''  // Analysis-backed blocks.
+  const unavailable =
+    ANALYSIS_BACKED.includes(block.block_type) &&
+    (block.analysis_id === null || !block.analysis_available || block.analysis === null);
+
+  return (
+    <Card
+      className={cn(
+        "group flex h-full min-w-0 flex-col overflow-hidden",
+        block.width === 2 && "md:col-span-2",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">
+            {block.title ?? block.analysis?.question ?? "Untitled block"}
+          </p>
+          {block.description ? (
+            <p className="truncate text-[11px] text-subtle-foreground">{block.description}</p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {unavailable ? null : (
+            <Link
+              href={`/analysis/${block.analysis_id}`}
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Open analysis
+            </Link>
+          )}
+          {editMode ? (
+            <button
+              type="button"
+              aria-label="Remove block"
+              onClick={() => onRemove?.(block)}
+              className="rounded p-1 text-destructive hover:bg-destructive-muted"
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {unavailable ? <UnavailableBody /> : <AnalysisBackedBody block={block} />}
+      </div>
+      <p className="border-t border-border px-4 py-1.5 text-[11px] text-subtle-foreground">
+        {BLOCK_TYPE_LABELS[block.block_type]}
+      </p>
+    </Card>
+  );
+}'''
+
+new_block = '''  // Analysis-backed blocks: render as a document composite (KPI(s), chart,
+  // summary, insight, evidence, source).
+  const unavailable =
+    ANALYSIS_BACKED.includes(block.block_type) &&
+    (block.analysis_id === null || !block.analysis_available || block.analysis === null);
+
+  return (
+    <Card
+      className={cn(
+        "group flex h-full min-w-0 flex-col overflow-hidden",
+        block.width === 2 && "md:col-span-2",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">
+            {block.title ?? block.analysis?.question ?? "Untitled block"}
+          </p>
+          {block.description ? (
+            <p className="truncate text-[11px] text-subtle-foreground">{block.description}</p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {unavailable ? null : (
+            <Link
+              href={`/analysis/${block.analysis_id}`}
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Open analysis
+            </Link>
+          )}
+          {editMode ? (
+            <button
+              type="button"
+              aria-label="Remove block"
+              onClick={() => onRemove?.(block)}
+              className="rounded p-1 text-destructive hover:bg-destructive-muted"
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {unavailable ? <UnavailableBody /> : <AnalysisBackedBody block={block} />}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-1.5 text-[11px] text-subtle-foreground">
+        <span className="flex items-center gap-1">
+          <FileText className="size-3" aria-hidden />
+          Summary
+        </span>
+        {block.source_question ? (
+          <span className="text-[11px] text-subtle-foreground">
+            · {block.source_question}
+          </span>
+        ) : null}
+        <span className="text-[11px] text-subtle-foreground">
+          · Source: {block.summary_source_analysis_id ? "analysis " + block.summary_source_analysis_id.slice(0, 8) : "presentation"}
+        </span>
+      </div>
+    </Card>
+  );
+}'''
+
+rep(old_block, new_block)
+
+# 5) add report-level block renderers after UnavailableBody
+rep(
+    '''function UnavailableBody() {
+  return (
+    <div className="flex h-full flex-col items-start justify-center gap-2 rounded-lg border border-dashed border-border bg-surface-muted/40 p-4">
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        <AlertTriangle className="size-4 text-warning" aria-hidden />
+        Analysis unavailable
+      </p>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        The analysis this block referenced no longer exists. Nothing was
+        fabricated in its place — remove the block or replace it from the
+        analysis picker.
+      </p>
+    </div>
+  );
+}''',
+    '''function UnavailableBody() {
+  return (
+    <div className="flex h-full flex-col items-start justify-center gap-2 rounded-lg border border-dashed border-border bg-surface-muted/40 p-4">
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        <AlertTriangle className="size-4 text-warning" aria-hidden />
+        Analysis unavailable
+      </p>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        The analysis this block referenced no longer exists. Nothing was
+        fabricated in its place — remove the block or replace it from the
+        analysis picker.
+      </p>
+    </div>
+  );
+}
+
+/** Report-level executive-summary block (presentation text from the backend). */
+export function ReportExecutiveSummaryBlock({ block, editMode, onRemove }: {
+  block: ReportBlockRendered;
+  editMode: boolean;
+  onRemove?: (block: ReportBlockRendered) => void;
+}) {
+  const body = block.content?.body ?? "";
+  return (
+    <div className={cn("group relative", block.width === 2 && "md:col-span-2")}>
+      <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
+        <div className="flex items-center gap-2 mb-2">
+          <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+            Executive Summary
+          </span>
+          <span className="text-[11px] text-subtle-foreground">
+            Document framing (verified sources)
+          </span>
+        </div>
+        <p className="text-sm leading-relaxed text-foreground">{body}</p>
+      </div>
+      {editMode ? (
+        <button
+          type="button"
+          aria-label="Remove executive summary"
+          onClick={() => onRemove?.(block)}
+          className="absolute -right-1 -top-1 rounded p-1 text-subtle-foreground opacity-0 transition-opacity hover:bg-surface-muted hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <Trash2 className="size-3.5" aria-hidden />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Report-level conclusion block. */
+export function ReportConclusionBlock({ block, editMode, onRemove }: {
+  block: ReportBlockRendered;
+  editMode: boolean;
+  onRemove?: (block: ReportBlockRendered) => void;
+}) {
+  const body = block.content?.body ?? "";
+  return (
+    <div className={cn("group relative", block.width === 2 && "md:col-span-2")}>
+      <div className="rounded-xl border border-border bg-surface-muted/40 p-4">
+        <div className="flex items-center gap-2 mb-2">
+          <span className="inline-flex items-center rounded-full bg-border px-2.5 py-0.5 text-[11px] font-semibold text-muted-foreground">
+            Conclusion
+          </span>
+          <span className="text-[11px] text-subtle-foreground">
+            Document framing (verified sources)
+          </span>
+        </div>
+        <p className="text-sm leading-relaxed text-foreground">{body}</p>
+      </div>
+      {editMode ? (
+        <button
+          type="button"
+          aria-label="Remove conclusion"
+          onClick={() => onRemove?.(block)}
+          className="absolute -right-1 -top-1 rounded p-1 text-subtle-foreground opacity-0 transition-opacity hover:bg-surface-muted hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <Trash2 className="size-3.5" aria-hidden />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Report-level derived KPI chip grid from the backend report KPIs. */
+export function ReportKPIBlock({ block }: { block: ReportBlockRendered }) {
+  const values = block.content?.kpi_values as { label: string; value: string | number }[] | undefined;
+  const sourceQuestion = block.content?.source_question as string | undefined;
+  if (!values || values.length === 0) {
+    return (
+      <div className="flex h-full flex-col items-start justify-center gap-2 rounded-xl border border-border bg-surface-muted/40 p-4">
+        <p className="text-sm text-muted-foreground">
+          No report-level KPI derivation yet — add verified analyses first.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      {values.map((v, i) => (
+        <div key={i} className="rounded-xl border border-border bg-surface p-3">
+          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            {v.label}
+          </span>
+          <span className="mt-1 truncate text-2xl font-semibold tracking-tight tabular-nums">
+            {typeof v.value === "number" ? formatNumber(v.value) : v.value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}''',
+)
+
+# 6) ship the block renderer switch
+rep(
+    '''  // Analysis-backed blocks: render as a document composite (KPI(s), chart,
+  // summary, insight, evidence, source).
+  const unavailable =
+    ANALYSIS_BACKED.includes(block.block_type) &&
+    (block.analysis_id === null || !block.analysis_available || block.analysis === null);
+
+  return (
+    <Card
+      className={cn(
+        "group flex h-full min-w-0 flex-col overflow-hidden",
+        block.width === 2 && "md:col-span-2",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">
+            {block.title ?? block.analysis?.question ?? "Untitled block"}
+          </p>
+          {block.description ? (
+            <p className="truncate text-[11px] text-subtle-foreground">{block.description}</p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {unavailable ? null : (
+            <Link
+              href={`/analysis/${block.analysis_id}`}
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Open analysis
+            </Link>
+          )}
+          {editMode ? (
+            <button
+              type="button"
+              aria-label="Remove block"
+              onClick={() => onRemove?.(block)}
+              className="rounded p-1 text-destructive hover:bg-destructive-muted"
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {unavailable ? <UnavailableBody /> : <AnalysisBackedBody block={block} />}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-1.5 text-[11px] text-subtle-foreground">
+        <span className="flex items-center gap-1">
+          <FileText className="size-3" aria-hidden />
+          Summary
+        </span>
+        {block.source_question ? (
+          <span className="text-[11px] text-subtle-foreground">
+            · {block.source_question}
+          </span>
+        ) : null}
+        <span className="text-[11px] text-subtle-foreground">
+          · Source: {block.summary_source_analysis_id ? "analysis " + block.summary_source_analysis_id.slice(0, 8) : "presentation"}
+        </span>
+      </div>
+    </Card>
+  );
+}''',
+    new_block,
+)
+
+open(path, "w", encoding="utf-8").write(src)
+print("report-components.tsx updated")

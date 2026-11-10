@@ -1,0 +1,76 @@
+const fs = require('fs');
+
+const path = 'src/components/reports/report-components.tsx';
+const lines = fs.readFileSync(path, 'utf8').split('\n');
+
+let inString = null;
+let inTemplate = false;
+let inBlockComment = false;
+let inLineComment = false;
+let depth = 0;
+
+console.log('Brace tracking:');
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  let j = 0;
+  while (j < line.length) {
+    const ch = line[j];
+    if (inBlockComment) {
+      if (line.slice(j, j+2) === '*/') {
+        inBlockComment = false;
+        j += 2;
+        continue;
+      }
+      j += 1;
+      continue;
+    }
+    if (inLineComment) {
+      break;
+    }
+    if (inString) {
+      if (ch === '\\') {
+        j += 2;
+        continue;
+      }
+      if (ch === inString) {
+        inString = null;
+      }
+      j += 1;
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '`') {
+        inTemplate = false;
+      }
+      j += 1;
+      continue;
+    }
+    if (line.slice(j, j+2) === '/*') {
+      inBlockComment = true;
+      j += 2;
+      continue;
+    }
+    if (line.slice(j, j+2) === '//') {
+      inLineComment = true;
+      j += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inString = ch;
+      if (ch === '`') inTemplate = true;
+      j += 1;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      console.log(`line ${i+1}: +{ depth=${depth}`);
+    } else if (ch === '}') {
+      depth--;
+      console.log(`line ${i+1}: -} depth=${depth}`);
+    }
+    j++;
+  }
+  inLineComment = false;
+}
+
+console.log(`\nFinal depth: ${depth}`);

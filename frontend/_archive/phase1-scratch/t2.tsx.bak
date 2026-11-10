@@ -1,0 +1,87 @@
+export function AddToReportDialog() {
+  return (
+    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Add to report">
+      <div className="absolute inset-0 bg-foreground/20" onClick={onClose} />
+      <div className="absolute left-1/2 top-1/2 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-surface p-5 shadow-xl">
+        <h2 className="text-sm font-semibold tracking-tight">Add to Report</h2>
+        {reports === null ? (
+          <p className="mt-4 text-sm text-muted-foreground">Loading reports…</p>
+        ) : creating ? (
+          <div className="mt-4">
+            <label htmlFor="new-report-name" className="text-xs text-muted-foreground">
+              New report name
+            </label>
+            <input
+              id="new-report-name"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="e.g. Quarterly Business Review"
+              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-border-strong"
+            />
+          </div>
+        ) : reports.length === 0 ? (
+          <p className="mt-3 text-sm text-muted-foreground">
+            No reports for this dataset yet — create one below.
+          </p>
+        ) : (
+          <ul className="mt-3 max-h-48 space-y-1 overflow-auto">
+            {reports.map((r) => (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelected(r.id)}
+                  className={cn(
+                    "w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors",
+                    selected === r.id
+                      ? "border-border-strong bg-surface-muted"
+                      : "border-border hover:bg-surface-muted/60",
+                  )}
+                >
+                  {r.name}
+                  <span className="ml-2 text-xs text-muted-foreground">{r.block_count} blocks</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {!creating ? (
+          <button
+            type="button"
+            onClick={() => setCreating(true)}
+            className="mt-3 flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <Plus className="size-3.5" aria-hidden /> Create New Report
+          </button>
+        ) : (
+          reports && reports.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setCreating(false)}
+              className="mt-3 text-sm text-muted-foreground hover:text-foreground"
+            >
+              Use an existing report
+            </button>
+          ) : null
+        )}
+        {error ? (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void handleAdd()}
+            disabled={busy || (creating ? newName.trim().length === 0 : !selected)}
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
+            Add
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

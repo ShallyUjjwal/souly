@@ -1,0 +1,23 @@
+const fs = require('fs');
+
+const path = process.argv[2];
+const lines = fs.readFileSync(path, 'utf8').split('\n');
+
+let openCount = 0;
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  openCount += (line.match(/`/g) || []).length;
+  if (openCount < 0) {
+    console.log(`BACKTICKS NEGATIVE at line ${i + 1}: ${line.trim().slice(0, 80)}`);
+    openCount = 0;
+  }
+}
+
+console.log(`final backtick count: ${openCount}`);
+console.log('--- lines with ODD backticks (unclosed template) ---');
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  if ((line.match(/`/g) || []).length % 2 === 1) {
+    console.log(`ODD backticks line ${i + 1}: ${line.trim().slice(0, 80)}`);
+  }
+}

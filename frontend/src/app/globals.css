@@ -1,0 +1,317 @@
+@import "tailwindcss";
+
+/*
+  Souly design system — Phase 5.
+  Editorial warm neutrals, fine borders, one restrained indigo accent.
+  The accent stays Souly's existing identity (#4f46e5); dark mode uses a
+  lifted indigo for contrast rather than inversion.
+*/
+:root {
+  color-scheme: light;
+
+  --background: #f7f7f5;
+  --surface: #ffffff;
+  --surface-muted: #f1f1ef;
+  --surface-raised: #fbfbfa;
+  --sidebar: #efefec;
+
+  --foreground: #191918;
+  --muted-foreground: #6b6b67;
+  --subtle-foreground: #96968f;
+
+  --border: #e6e6e2;
+  --border-strong: #d5d5cf;
+
+  --accent: #4f46e5;
+  --accent-foreground: #ffffff;
+  --accent-muted: #eef2ff;
+  --accent-muted-foreground: #4338ca;
+
+  --success: #2f6b4f;
+  --success-muted: #edf5f0;
+  --warning: #946124;
+  --warning-muted: #fbf4e8;
+  --destructive: #b42318;
+  --destructive-muted: #fdf0ee;
+  --info: #2f5d8a;
+  --info-muted: #eff5fa;
+
+  --ring: #6366f1;
+
+  /* Chart series — muted but distinguishable, colorblind-aware start. */
+  --chart-1: #4f46e5;
+  --chart-2: #0f766e;
+  --chart-3: #b45309;
+  --chart-4: #9d174d;
+  --chart-5: #6d28d9;
+  --chart-6: #0369a1;
+  --chart-7: #4d7c0f;
+  --chart-8: #be123c;
+  --chart-grid: #e9e9e4;
+  --chart-axis: #8c8c85;
+
+  --token-shadow-xs: 0 1px 1px rgb(25 25 24 / 0.03);
+  --token-shadow-panel: 0 1px 2px rgb(25 25 24 / 0.04), 0 1px 1px rgb(25 25 24 / 0.02);
+  --token-shadow-menu: 0 12px 32px rgb(25 25 24 / 0.10), 0 2px 8px rgb(25 25 24 / 0.05);
+  --token-shadow-dialog: 0 24px 64px rgb(25 25 24 / 0.16), 0 2px 8px rgb(25 25 24 / 0.06);
+
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 120ms;
+  --duration-standard: 180ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: #181817;
+  --surface: #20201e;
+  --surface-muted: #272725;
+  --surface-raised: #242422;
+  --sidebar: #151514;
+
+  --foreground: #f1f1ec;
+  --muted-foreground: #a7a79f;
+  --subtle-foreground: #77776f;
+
+  --border: #33332f;
+  --border-strong: #45453f;
+
+  --accent: #9b9cff;
+  --accent-foreground: #14141f;
+  --accent-muted: #292944;
+  --accent-muted-foreground: #c9caff;
+
+  --success: #86c9a5;
+  --success-muted: #1b2b23;
+  --warning: #e0b36a;
+  --warning-muted: #2d2619;
+  --destructive: #f08a80;
+  --destructive-muted: #331f1c;
+  --info: #91bce6;
+  --info-muted: #1c2833;
+
+  --ring: #a5a6ff;
+
+  --chart-1: #9ca0ff;
+  --chart-2: #5bc0b0;
+  --chart-3: #e5b45f;
+  --chart-4: #e58aae;
+  --chart-5: #b79cf6;
+  --chart-6: #6bb6e8;
+  --chart-7: #a9cc6a;
+  --chart-8: #f08b8b;
+  --chart-grid: #30302c;
+  --chart-axis: #88887f;
+
+  --token-shadow-xs: 0 1px 1px rgb(0 0 0 / 0.22);
+  --token-shadow-panel: 0 1px 2px rgb(0 0 0 / 0.28), 0 0 0 1px rgb(255 255 255 / 0.01);
+  --token-shadow-menu: 0 16px 40px rgb(0 0 0 / 0.45), 0 2px 8px rgb(0 0 0 / 0.30);
+  --token-shadow-dialog: 0 28px 80px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+
+    --background: #181817;
+    --surface: #20201e;
+    --surface-muted: #272725;
+    --surface-raised: #242422;
+    --sidebar: #151514;
+
+    --foreground: #f1f1ec;
+    --muted-foreground: #a7a79f;
+    --subtle-foreground: #77776f;
+
+    --border: #33332f;
+    --border-strong: #45453f;
+
+    --accent: #9b9cff;
+    --accent-foreground: #14141f;
+    --accent-muted: #292944;
+    --accent-muted-foreground: #c9caff;
+
+    --success: #86c9a5;
+    --success-muted: #1b2b23;
+    --warning: #e0b36a;
+    --warning-muted: #2d2619;
+    --destructive: #f08a80;
+    --destructive-muted: #331f1c;
+    --info: #91bce6;
+    --info-muted: #1c2833;
+
+    --ring: #a5a6ff;
+
+    --chart-1: #9ca0ff;
+    --chart-2: #5bc0b0;
+    --chart-3: #e5b45f;
+    --chart-4: #e58aae;
+    --chart-5: #b79cf6;
+    --chart-6: #6bb6e8;
+    --chart-7: #a9cc6a;
+    --chart-8: #f08b8b;
+    --chart-grid: #30302c;
+    --chart-axis: #88887f;
+
+    --token-shadow-xs: 0 1px 1px rgb(0 0 0 / 0.22);
+    --token-shadow-panel: 0 1px 2px rgb(0 0 0 / 0.28), 0 0 0 1px rgb(255 255 255 / 0.01);
+    --token-shadow-menu: 0 16px 40px rgb(0 0 0 / 0.45), 0 2px 8px rgb(0 0 0 / 0.30);
+    --token-shadow-dialog: 0 28px 80px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.35);
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-surface-raised: var(--surface-raised);
+  --color-sidebar: var(--sidebar);
+
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
+
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-muted: var(--accent-muted);
+  --color-accent-muted-foreground: var(--accent-muted-foreground);
+
+  --color-success: var(--success);
+  --color-success-muted: var(--success-muted);
+  --color-warning: var(--warning);
+  --color-warning-muted: var(--warning-muted);
+  --color-destructive: var(--destructive);
+  --color-destructive-muted: var(--destructive-muted);
+  --color-info: var(--info);
+  --color-info-muted: var(--info-muted);
+
+  --color-ring: var(--ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
+  --color-chart-grid: var(--chart-grid);
+  --color-chart-axis: var(--chart-axis);
+
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  --text-display: 2.5rem;
+  --text-display--line-height: 1.04;
+  --text-display--letter-spacing: -0.045em;
+  --text-display--font-weight: 600;
+  --text-page: 1.75rem;
+  --text-page--line-height: 1.12;
+  --text-page--letter-spacing: -0.035em;
+  --text-page--font-weight: 600;
+  --text-section: 1.125rem;
+  --text-section--line-height: 1.35;
+  --text-section--letter-spacing: -0.02em;
+  --text-section--font-weight: 600;
+  --text-card: 0.875rem;
+  --text-card--line-height: 1.4;
+  --text-card--letter-spacing: -0.01em;
+  --text-card--font-weight: 600;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.65;
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1.45;
+
+  --radius-control: 0.5rem;
+  --radius-panel: 0.75rem;
+
+  --shadow-panel: var(--token-shadow-panel);
+  --shadow-xs: var(--token-shadow-xs);
+  --shadow-menu: var(--token-shadow-menu);
+  --shadow-dialog: var(--token-shadow-dialog);
+}
+
+html {
+  background: var(--background);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100dvh;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--accent-muted);
+  color: var(--foreground);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Thin, quiet scrollbars for panels and tables. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: var(--border-strong);
+}
+
+@keyframes souly-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: souly-enter var(--duration-standard) var(--ease-standard) both;
+}
+
+.motion-standard {
+  transition-duration: var(--duration-standard);
+  transition-timing-function: var(--ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-enter {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

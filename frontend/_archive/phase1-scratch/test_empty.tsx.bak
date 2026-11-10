@@ -1,0 +1,12 @@
+export function ReportEmptyState() {
+  return (
+    <div className="rounded-xl border border-dashed border-border bg-surface-muted/40 px-6 py-14 text-center">
+      <FileText className="mx-auto size-8 text-subtle-foreground" aria-hidden />
+      <h2 className="mt-3 text-sm font-semibold">This report is empty</h2>
+      <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
+        Add sections, blocks, and verified analyses from the analysis picker to
+        build your report.
+      </p>
+    </div>
+  );
+}

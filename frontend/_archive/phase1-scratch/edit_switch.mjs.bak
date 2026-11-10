@@ -1,0 +1,47 @@
+import fs from "node:fs";
+
+const path = "src/components/reports/report-components.tsx";
+let src = fs.readFileSync(path, "utf8");
+
+function rep(old, repl) {
+  if (!src.includes(old)) {
+    console.error("NOT FOUND: " + old.slice(0, 80));
+    process.exit(1);
+  }
+  src = src.replace(old, repl);
+}
+
+// 1) Add REPORT_LEVEL_BLOCKS constant after BLOCK_TYPE_LABELS
+const lab = "const BLOCK_TYPE_LABELS: Record<ReportBlockType, string> = {";
+const newLab =
+  lab +
+  "\n// Report-level presentation blocks carry their own content fields and render\n// as document framing (executive summary, conclusion).\nconst REPORT_LEVEL_BLOCKS: readonly ReportBlockType[] = [\"executive_summary\", \"conclusion\"];";
+rep(lab, newLab);
+
+// 2) Add report-level switch at the start of ReportBlockView
+const sw = "export function ReportBlockView({";
+const sw2 =
+  "export function ReportBlockView({\n" +
+  "  block,\n" +
+  "  editMode,\n" +
+  "  onRemove,\n" +
+  "}: {\n" +
+  "  block: ReportBlockRendered;\n" +
+  "  editMode: boolean;\n" +
+  "  onRemove?: (block: ReportBlockRendered) => void;\n" +
+  "}) {\n" +
+  "  if (REPORT_LEVEL_BLOCKS.includes(block.block_type as ReportBlockType)) {\n" +
+  "    if (block.block_type === \"executive_summary\") {\n" +
+  "      return <ReportExecutiveSummaryBlock block={block} editMode={editMode} onRemove={onRemove} />;\n" +
+  "    }\n" +
+  "    if (block.block_type === \"conclusion\") {\n" +
+  "      return <ReportConclusionBlock block={block} editMode={editMode} onRemove={onRemove} />;\n" +
+  "    }\n" +
+  "  }\n" +
+  "\n" +
+  "  if (block.block_type === \"divider\") {";
+
+rep(sw, sw2);
+
+fs.writeFileSync(path, src, "utf8");
+console.log("switch added");

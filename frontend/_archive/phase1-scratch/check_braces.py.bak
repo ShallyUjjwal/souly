@@ -1,0 +1,68 @@
+import re
+
+path = 'src/components/reports/report-components.tsx'
+with open(path, 'r') as f:
+    lines = f.read().split('\n')
+
+# Track: in_string (with quote char), in_template (backtick), in_block_comment, in_line_comment
+in_string = None
+in_template = False
+in_block_comment = False
+depth = 0
+
+print("Line-by-line brace tracking")
+for i, line in enumerate(lines, 1):
+    j = 0
+    while j < len(line):
+        ch = line[j]
+        if in_block_comment:
+            if line[j:j+2] == '*/':
+                in_block_comment = False
+                j += 2
+                continue
+            j += 1
+            continue
+        if in_line_comment:
+            break
+        if in_string:
+            if ch == '\\':
+                j += 2
+                continue
+            if ch == in_string:
+                in_string = None
+            j += 1
+            continue
+        if in_template:
+            if ch == '`':
+                in_template = False
+            j += 1
+            continue
+        # Check for block comment start
+        if line[j:j+2] == '/*':
+            in_block_comment = True
+            j += 2
+            continue
+        # Check for line comment
+        if line[j:j+2] == '//':
+            in_line_comment = True
+            j += 2
+            continue
+        # Check for string
+        if ch in ('"', "'", '`'):
+            in_string = ch
+            if ch == '`':
+                in_template = True
+            j += 1
+            continue
+        # Check for braces
+        if ch == '{':
+            depth += 1
+            print(f"  line {i}: +{{ depth={depth}")
+        elif ch == '}':
+            depth -= 1
+            print(f"  line {i}: -}} depth={depth}")
+        j += 1
+    # Reset line comment for next line
+    in_line_comment = False
+
+print(f"\nFinal depth: {depth}")

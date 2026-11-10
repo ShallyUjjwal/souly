@@ -1,0 +1,18 @@
+import sys
+
+path = sys.argv[1]
+with open(path, 'r') as f:
+    lines = f.read().split('\n')
+
+open_count = 0
+for i, line in enumerate(lines, 1):
+    open_count += line.count('`')
+    if open_count < 0:
+        print(f'BACKTICKS NEGATIVE at line {i}: {line.strip()[:80]}')
+        open_count = 0
+
+print(f'final backtick count: {open_count}')
+print('--- lines with ODD backticks (unclosed template) ---')
+for i, line in enumerate(lines, 1):
+    if line.count('`') % 2 == 1:
+        print(f'ODD backticks line {i}: {line.strip()[:80]}')

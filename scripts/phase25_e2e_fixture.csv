@@ -1,0 +1,6 @@
+region,product,revenue,orders,month
+North,Electronics,500,10,2024-01
+North,Books,200,5,2024-01
+South,Electronics,100,2,2024-01
+East,Books,150,3,2024-01
+South,Toys,80,2,2024-02

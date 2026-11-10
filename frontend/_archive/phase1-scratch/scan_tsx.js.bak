@@ -1,0 +1,45 @@
+const fs = require('fs');
+
+const path = 'src/components/reports/report-components.tsx';
+const lines = fs.readFileSync(path, 'utf8').split('\n');
+
+let inBlockComment = false;
+let totalBackticks = 0;
+let lastBacktickLine = 0;
+let oddBacktickLines = [];
+
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  let j = 0;
+  while (j < line.length) {
+    const ch = line[j];
+    // handle block comments
+    if (!inBlockComment && line.slice(j, j + 2) === '/*') {
+      inBlockComment = true;
+      j += 2;
+      continue;
+    }
+    if (inBlockComment && line.slice(j, j + 2) === '*/') {
+      inBlockComment = false;
+      j += 2;
+      continue;
+    }
+    // handle backticks
+    if (ch === '`') {
+      totalBackticks++;
+      lastBacktickLine = i + 1;
+    }
+    j++;
+  }
+  const bc = (line.match(/`/g) || []).length;
+  if (bc % 2 === 1) {
+    oddBacktickLines.push(i + 1);
+  }
+}
+
+console.log('total backticks:', totalBackticks);
+console.log('final inBlockComment:', inBlockComment);
+console.log('odd backtick line numbers:', oddBacktickLines.join(', '));
+if (totalBackticks % 2 === 1) {
+  console.log('UNCLOSED TEMPLATE -- started at line', lastBacktickLine);
+}

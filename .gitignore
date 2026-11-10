@@ -1,0 +1,27 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+frontend/.env.local
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+backend/storage/exports/*
+!backend/storage/exports/.gitkeep
+*.db
+.DS_Store
+.vscode/
+.idea/
+
+# Phase 0 (repository recovery)
+*.log
+.cloud-attachments/
+.freebuff/
+backend/storage/exports/**
+!backend/storage/exports/.gitkeep
+frontend/tsconfig.tsbuildinfo
