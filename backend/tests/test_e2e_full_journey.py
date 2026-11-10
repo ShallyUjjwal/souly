@@ -328,6 +328,31 @@ def test_generated_sql_that_writes_is_blocked_before_execution(api, dataset_id):
     assert body["sql"]["validated"] is False
     assert body["result"] is None
     assert body["evidence"]["executed"] is False
+    # Phase 7B: the user is told WHY, from the validator's own record, and the
+    # rejected proposal is never presented as an executed query.
+    assert body["sql"]["executed_query"] is None
+    assert body["sql"]["rejection_reasons"] == ["NON_READ_ONLY"]
+    assert body["error"]["code"] == "SQL_VALIDATION_FAILED"
+    assert "read-only" in body["error"]["message"]
+    assert "nothing was run" in body["error"]["message"]
+
+
+def test_completed_analysis_separates_proposal_from_executed_sql(api, dataset_id):
+    ds_id, table = dataset_id
+    proposal = f'select sum(revenue) as total_revenue from "{table}"'
+    client = api(ScriptedAI(sql=_sql_for(proposal)))
+    body = client.post(
+        "/analysis/query", json={"dataset_id": ds_id, "question": "What is total revenue?"}
+    ).json()
+    assert body["status"] == "completed"
+    assert body["sql"]["query"] == proposal  # the AI's text, verbatim
+    executed = body["sql"]["executed_query"]
+    assert executed and executed != proposal and "SUM(revenue)" in executed  # validator-normalized
+    assert body["sql"]["rejection_reasons"] == []
+    assert body["error"] is None
+    # Durable read returns the same split without re-running anything.
+    again = client.get(f"/analysis/{body['analysis_id']}").json()
+    assert again["sql"]["executed_query"] == executed
 
 
 def test_sql_referencing_another_dataset_is_blocked(api, db_session, dataset_id):
@@ -405,6 +430,7 @@ def test_ai_timeout_reports_generation_failed(api, dataset_id):
     ).json()
     assert body["status"] == "generation_failed"
     assert body["sql"] is None and body["result"] is None
+    assert body["error"]["code"] == "AI_TIMEOUT"  # sanitized SoulyError, not provider text
     # The dataset itself is unharmed: a retry after the provider recovers works.
     ai._exception = None
     ai._sql = _sql_for(f'SELECT SUM(revenue) AS total_revenue FROM "{_table}"')

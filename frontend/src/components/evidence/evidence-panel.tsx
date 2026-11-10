@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { CheckCircle2, XCircle, Code2, X, Clock3, Rows3, Database, GitBranch } from "lucide-react";
-import type { CachedAnalysis } from "@/lib/types";
+import { executedSql, type CachedAnalysis } from "@/lib/types";
 import { formatDuration, formatInteger } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 
@@ -161,7 +161,11 @@ export function EvidencePanel({
       </dl>
 
       {analysis.sql ? (
-        <SQLViewer sql={analysis.sql.query} open={sqlOpen} onClose={() => setSqlOpen(false)} />
+        <SQLViewer
+          sql={executedSql(analysis.sql) ?? analysis.sql.query}
+          open={sqlOpen}
+          onClose={() => setSqlOpen(false)}
+        />
       ) : null}
     </section>
   );

@@ -223,16 +223,116 @@ async def test_suggested_analyses_derived_from_unanalyzed_candidate_dimensions()
         assert s.analysis_type == AnalysisType.DRIVER_ANALYSIS
 
 
-@pytest.mark.asyncio
-async def test_no_suggested_analyses_for_non_driver_analysis():
-    plan = AnalysisPlan(
-        analysis_type=AnalysisType.KPI, confidence=0.9, question="What is total revenue?",
-        candidate_dimensions=["region"],
+def _profile(dimensions=("region", "channel"), dates=("order_date",), measures=("revenue",), extra=()):
+    """Duck-typed DatasetProfileData: only the attributes follow-up derivation reads."""
+    from types import SimpleNamespace
+
+    names = [*dimensions, *dates, *measures, *extra]
+    return SimpleNamespace(
+        column_profiles=[SimpleNamespace(name=n) for n in names],
+        dataset=SimpleNamespace(
+            likely_dimensions=list(dimensions), likely_date_columns=list(dates), likely_measures=list(measures)
+        ),
     )
-    response = AIInsightResponse(summary="Revenue decreased by 18.5% from Q2 to Q3.", insights=[], possible_drivers=[], limitations=[])
+
+
+async def _suggestions_for(plan, profile=None):
+    response = AIInsightResponse(summary="ok", insights=[], possible_drivers=[], limitations=[])
     service = InsightService(FakeInsightProvider(response=response))
     result = await service.generate_insights(
-        question="What is total revenue?", analysis_type="kpi", confidence=0.9, plan=plan,
-        dataset=FakeDataset(), sql="SELECT ...", result=_trend_result(), visualization=None,
+        question=plan.question, analysis_type=plan.analysis_type.value, confidence=0.9, plan=plan,
+        dataset=FakeDataset(), sql="SELECT ...", result=_trend_result(), visualization=None, profile=profile,
     )
-    assert result.suggested_analyses == []
+    return result.suggested_analyses
+
+
+@pytest.mark.asyncio
+async def test_kpi_gets_profile_grounded_follow_ups():
+    plan = AnalysisPlan(
+        analysis_type=AnalysisType.KPI, confidence=0.9, question="What is total revenue?",
+        metric_columns=["revenue"],
+    )
+    suggestions = await _suggestions_for(plan, _profile())
+    questions = [s.question for s in suggestions]
+    assert questions[0] == "How has revenue changed over time by order date?"
+    assert suggestions[0].analysis_type == AnalysisType.TREND
+    assert "What is revenue by region?" in questions
+    assert "What is revenue by channel?" in questions
+    assert len(suggestions) <= 3
+
+
+@pytest.mark.asyncio
+async def test_follow_ups_skip_already_analyzed_dimensions_and_time():
+    plan = AnalysisPlan(
+        analysis_type=AnalysisType.TREND, confidence=0.9, question="Monthly revenue by region",
+        metric_columns=["revenue"], group_by_columns=["region"], time_column="order_date",
+    )
+    questions = [s.question for s in await _suggestions_for(plan, _profile())]
+    assert not any("over time" in q for q in questions)
+    assert "What is revenue by region?" not in questions
+    assert "What is revenue by channel?" in questions
+    assert "Which region has the highest revenue?" in questions
+
+
+@pytest.mark.asyncio
+async def test_follow_ups_never_name_columns_outside_the_dataset():
+    # The plan names a metric the dataset doesn't have (e.g. an AI slip); the
+    # profile's own measure is used instead, and no invented column appears.
+    plan = AnalysisPlan(
+        analysis_type=AnalysisType.AGGREGATION, confidence=0.9, question="q",
+        metric_columns=["profit_margin"], group_by_columns=["region"],
+    )
+    suggestions = await _suggestions_for(plan, _profile(dimensions=("region",), dates=()))
+    text = " ".join(s.question for s in suggestions)
+    assert "profit" not in text
+    assert "Which region has the highest revenue?" in [s.question for s in suggestions]
+
+
+@pytest.mark.asyncio
+async def test_no_follow_ups_without_any_known_metric():
+    plan = AnalysisPlan(analysis_type=AnalysisType.EXPLORATORY, confidence=0.9, question="q")
+    assert await _suggestions_for(plan, _profile(measures=())) == []
+
+
+@pytest.mark.asyncio
+async def test_follow_ups_fall_back_to_plan_candidates_without_profile():
+    plan = AnalysisPlan(
+        analysis_type=AnalysisType.KPI, confidence=0.9, question="What is total revenue?",
+        candidate_dimensions=["region"], candidate_metrics=["revenue"],
+    )
+    questions = [s.question for s in await _suggestions_for(plan)]
+    assert questions == ["What is revenue by region?"]
+
+
+@pytest.mark.asyncio
+async def test_single_row_ranking_answer_keeps_supported_insight():
+    """Live regression (Phase 7B): "Which region has the highest revenue?"
+    answered with ORDER BY ... LIMIT 1 returns ONE row with TWO columns. That
+    shape used to yield zero verified facts, so every correct insight was
+    rejected."""
+    response = AIInsightResponse(
+        summary="South has the highest revenue at 320.",
+        insights=[
+            AIInsightSuggestion(
+                type="ranking", title="Top region", statement="South has the highest revenue of 320.",
+                evidence_columns=["region", "revenue"], confidence=0.9,
+            ),
+            AIInsightSuggestion(
+                type="ranking", title="Fake", statement="South has revenue of 999.",
+                evidence_columns=["region", "revenue"], confidence=0.9,
+            ),
+        ],
+        possible_drivers=[], limitations=[],
+    )
+    one_row = AnalysisResult(
+        columns=[ResultColumn(name="region", type="text"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"region": "South", "revenue": "320"}], row_count=1, truncated=False,
+    )
+    service = InsightService(FakeInsightProvider(response=response))
+    result = await service.generate_insights(
+        question="Which region has the highest revenue?", analysis_type="ranking", confidence=0.9, plan=None,
+        dataset=FakeDataset(), sql="SELECT ...", result=one_row, visualization=None,
+    )
+    statements = [i.statement for i in result.key_insights]
+    assert statements == ["South has the highest revenue of 320."]
+    assert result.summary == "South has the highest revenue at 320."

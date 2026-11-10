@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Client-authoritative roles: only the server creates "system" messages.
 ClientMessageRole = Literal["user"]
@@ -23,6 +23,20 @@ MessageRole = Literal["user", "assistant", "system"]
 class ConversationCreateRequest(BaseModel):
     dataset_id: uuid.UUID
     title: str | None = Field(default=None, max_length=255)
+
+
+class ConversationUpdateRequest(BaseModel):
+    """Rename. Whitespace-only titles are rejected rather than stored."""
+
+    title: str = Field(min_length=1, max_length=255)
+
+    @field_validator("title")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Title cannot be blank.")
+        return value
 
 
 class ConversationMessageRequest(BaseModel):

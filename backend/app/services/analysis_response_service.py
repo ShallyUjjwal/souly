@@ -107,6 +107,25 @@ def build_analysis_brief(analysis: Analysis, dataset_id: uuid.UUID) -> AnalysisB
     )
 
 
+def _derived_error(status: str | None, validation_data: dict | None) -> dict | None:
+    """A user-facing explanation for failed analyses that stored no explicit
+    error (validation failures always; generation failures before Phase 7B).
+    Derived from what the backend recorded -- never from model text."""
+    if status == "validation_failed":
+        reason = (validation_data or {}).get("reason") or "The generated query failed validation."
+        return {
+            "code": "SQL_VALIDATION_FAILED",
+            "message": f"{reason} The query was blocked before it reached your data, so nothing was run.",
+        }
+    if status == "generation_failed":
+        return {
+            "code": "AI_GENERATION_FAILED",
+            "message": "The AI service could not produce a query for this question right now. "
+            "No query was run. Please try again in a moment.",
+        }
+    return None
+
+
 class AnalysisResponseService:
     def __init__(self, recommender: VisualizationRecommender | None = None):
         self._recommender = recommender or VisualizationRecommender()
@@ -120,9 +139,12 @@ class AnalysisResponseService:
         validation_data = metadata.get("validation")
         sql = None
         if analysis.generated_sql:
+            valid = bool(validation_data and validation_data.get("valid"))
             sql = SQLEvidence(
                 query=analysis.generated_sql,
-                validated=bool(validation_data and validation_data.get("valid")),
+                validated=valid,
+                executed_query=(validation_data or {}).get("normalized_sql") if valid else None,
+                rejection_reasons=list((validation_data or {}).get("validation_errors") or []) if not valid else [],
             )
 
         summary: str | None = None
@@ -135,7 +157,7 @@ class AnalysisResponseService:
                 warnings.append("The displayed result is limited to the configured maximum number of rows.")
 
         execution_data = metadata.get("execution")
-        error_data = metadata.get("error")
+        error_data = metadata.get("error") or _derived_error(analysis.execution_status, validation_data)
         plan_data = metadata.get("plan")
         plan_summary = PlanSummary.model_validate(plan_data) if plan_data else None
         full_plan = AnalysisPlan.model_validate(plan_data) if plan_data else None

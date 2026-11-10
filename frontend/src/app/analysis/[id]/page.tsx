@@ -16,7 +16,7 @@ import { AddToReportDialog } from "@/components/reports/report-components";
 import { Button as UIButton } from "@/components/ui/button";
 import { Button } from "@/components/ui/button";
 import { api, getCachedAnalysis } from "@/lib/api";
-import type { CachedAnalysis, VisualizationType } from "@/lib/types";
+import { executedSql, type CachedAnalysis, type VisualizationType } from "@/lib/types";
 import { formatInteger } from "@/lib/format";
 import { AnalysisStatusBadge } from "@/components/analyst/analysis-status";
 import { SuggestedQuestions } from "@/components/analyst/suggested-questions";
@@ -241,6 +241,24 @@ export default function AnalysisPage() {
           <p className="mt-4 rounded-control bg-surface-muted px-4 py-2 text-sm text-muted-foreground">
             “{analysis.question}”
           </p>
+          {analysis.sql && !analysis.sql.validated ? (
+            <details className="mt-4 overflow-hidden rounded-panel border border-border text-left">
+              <summary className="cursor-pointer px-4 py-3 text-[13px] font-medium hover:bg-surface-muted/50">
+                Why it was blocked
+                {analysis.sql.rejection_reasons && analysis.sql.rejection_reasons.length > 0
+                  ? ` — ${analysis.sql.rejection_reasons.join(", ")}`
+                  : ""}
+              </summary>
+              <div className="border-t border-border">
+                <SQLPanel
+                  sql={analysis.sql.query}
+                  validated={false}
+                  title="AI proposal (not run)"
+                  className="rounded-none border-0 shadow-none"
+                />
+              </div>
+            </details>
+          ) : null}
           {suggested.length > 0 ? (
             <div className="mt-5 text-left">
               <SuggestedQuestions
@@ -481,9 +499,9 @@ export default function AnalysisPage() {
                 </summary>
                 <div className="border-t border-border">
                   <SQLPanel
-                    sql={analysis.sql.query}
+                    sql={executedSql(analysis.sql) ?? analysis.sql.query}
                     validated={analysis.sql.validated}
-                    title="Executed query"
+                    title={analysis.sql.validated ? "Executed query" : "AI proposal (not run)"}
                     className="rounded-none border-0 shadow-none"
                   />
                 </div>

@@ -116,6 +116,36 @@ def test_monthly_trend(client, dataset):
     assert {300.0, 330.0, 120.0} <= _numbers(body["result"]["rows"])
 
 
+def test_filter(client, dataset):
+    ds_id, _ = dataset
+    body, _ = _ask(client, ds_id, "What is the total revenue for the North region?")
+    _assert_completed_and_verified(body)
+    assert 250.0 in _numbers(body["result"]["rows"])  # 100 + 150
+
+
+def test_date_range(client, dataset):
+    ds_id, _ = dataset
+    body, _ = _ask(client, ds_id, "What was the total revenue in February 2024?")
+    _assert_completed_and_verified(body)
+    assert 330.0 in _numbers(body["result"]["rows"])  # 150 + 180
+
+
+def test_sorting_top_n(client, dataset):
+    ds_id, _ = dataset
+    body, _ = _ask(client, ds_id, "List the top 2 orders by revenue, highest first.")
+    _assert_completed_and_verified(body)
+    values = [float(v) for row in body["result"]["rows"] for k, v in row.items() if k == "revenue"]
+    assert values[:2] == [200.0, 180.0]
+
+
+def test_executed_sql_is_the_validated_normalization(client, dataset):
+    ds_id, _ = dataset
+    body, _ = _ask(client, ds_id, "How many orders are there?")
+    _assert_completed_and_verified(body)
+    assert body["sql"]["executed_query"]
+    assert 5.0 in _numbers(body["result"]["rows"])
+
+
 def test_insights_only_cite_verified_numbers(client, dataset):
     ds_id, _ = dataset
     body, _ = _ask(client, ds_id, "Which region has the highest revenue?")

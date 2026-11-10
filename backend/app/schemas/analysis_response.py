@@ -29,8 +29,16 @@ ResultQuality = Literal["complete", "truncated", "empty"]
 
 
 class SQLEvidence(BaseModel):
+    """`query` is the AI's PROPOSAL. `executed_query` is what the backend's
+    validator normalized and the read-only executor actually ran -- set only
+    when validation passed. They are kept apart so the UI never presents an
+    unvalidated proposal as the executed query."""
+
     query: str | None = None
     validated: bool = False
+    executed_query: str | None = None
+    # Validator error codes (e.g. NON_READ_ONLY, INVALID_TABLE) when rejected.
+    rejection_reasons: list[str] = []
 
 
 class AnalysisEvidence(BaseModel):

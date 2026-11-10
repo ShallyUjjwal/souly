@@ -3,7 +3,8 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Loader2, Sparkles } from "lucide-react";
+import { ArrowLeft, Loader2, Pencil, Sparkles } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { api, ApiError } from "@/lib/api";
 import type {
   AnalysisBrief,
@@ -89,6 +90,94 @@ function MessageView({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function ConversationTitle({
+  id,
+  title,
+  onRenamed,
+}: {
+  id: string;
+  title: string | null;
+  onRenamed: (title: string) => void;
+}) {
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState(title ?? "");
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  function start() {
+    setDraft(title ?? "");
+    setError(null);
+    setEditing(true);
+  }
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const next = draft.trim();
+    if (!next) {
+      setError("Enter a title.");
+      return;
+    }
+    if (next === title) {
+      setEditing(false);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await api.renameConversation(id, next);
+      onRenamed(updated.title ?? next);
+      setEditing(false);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.friendlyMessage : "The conversation couldn't be renamed.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <div className="flex items-start gap-2">
+        <h1 className="text-page font-semibold tracking-[-0.035em]">{title ?? "Untitled conversation"}</h1>
+        <Button variant="ghost" size="icon" aria-label="Rename conversation" onClick={start} className="mt-1 shrink-0">
+          <Pencil className="size-4" aria-hidden />
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={save} className="flex flex-wrap items-center gap-2" aria-label="Rename conversation">
+      <label htmlFor="conversation-title" className="sr-only">
+        Conversation title
+      </label>
+      <Input
+        id="conversation-title"
+        value={draft}
+        maxLength={255}
+        autoFocus
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setEditing(false);
+        }}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? "conversation-title-error" : undefined}
+        className="min-w-0 flex-1 sm:max-w-md"
+      />
+      <Button type="submit" size="sm" loading={saving}>
+        Save
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)} disabled={saving}>
+        Cancel
+      </Button>
+      {error ? (
+        <p id="conversation-title-error" role="alert" className="w-full text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </form>
   );
 }
 
@@ -232,9 +321,11 @@ export default function ConversationPage() {
         <p className="mb-2 text-[11px] font-medium uppercase tracking-[0.12em] text-subtle-foreground">
           Conversation
         </p>
-        <h1 className="text-page font-semibold tracking-[-0.035em]">
-          {conversation.title ?? "Untitled conversation"}
-        </h1>
+        <ConversationTitle
+          id={conversation.id}
+          title={conversation.title}
+          onRenamed={(title) => setConversation((prev) => (prev ? { ...prev, title } : prev))}
+        />
         <p className="mt-2 text-xs text-muted-foreground">
           Started {formatRelativeDate(conversation.created_at).toLowerCase()} · every answer
           is produced by a verified query.

@@ -240,8 +240,19 @@ export interface AnalysisResultData {
 }
 
 export interface SqlInfo {
+  /** The AI's proposal. Never present this as the executed query. */
   query: string;
   validated: boolean;
+  /** What the backend validator normalized and the read-only executor ran. */
+  executed_query?: string | null;
+  /** Validator error codes when the proposal was rejected. */
+  rejection_reasons?: string[];
+}
+
+/** The SQL that actually ran, or null when nothing was executed. */
+export function executedSql(sql: SqlInfo | null | undefined): string | null {
+  if (!sql || !sql.validated) return null;
+  return sql.executed_query ?? sql.query;
 }
 
 export interface AnalysisEvidence {
@@ -406,7 +417,7 @@ export interface AnalysisBrief {
   status: AnalysisStatus;
   question: string;
   analysis_type: AnalysisType | null;
-  sql: { query: string; validated: boolean } | null;
+  sql: SqlInfo | null;
   result: AnalysisResultData | null;
   visualization: VisualizationResponse | null;
   insights: BusinessInsightResponse | null;

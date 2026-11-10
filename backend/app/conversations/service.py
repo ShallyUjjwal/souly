@@ -19,6 +19,7 @@ directly, and never changes the dataset under analysis.
 import logging
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.ai.provider import AIProvider
@@ -57,22 +58,29 @@ class ConversationService:
         return conversation
 
     def list_conversations(self, workspace_id: uuid.UUID | None = None) -> list[tuple[Conversation, int]]:
-        """All conversations with message counts, newest first."""
-        query = self.db.query(Conversation)
+        """All conversations with message counts, newest first. One grouped
+        query (previously one COUNT per conversation)."""
+        counts = (
+            self.db.query(ConversationMessage.conversation_id, func.count(ConversationMessage.id).label("n"))
+            .group_by(ConversationMessage.conversation_id)
+            .subquery()
+        )
+        query = self.db.query(Conversation, func.coalesce(counts.c.n, 0)).outerjoin(
+            counts, counts.c.conversation_id == Conversation.id
+        )
         if workspace_id is not None:
             query = query.join(Dataset, Dataset.id == Conversation.dataset_id).filter(
                 Dataset.workspace_id == workspace_id
             )
-        conversations = query.order_by(Conversation.created_at.desc()).all()
-        result: list[tuple[Conversation, int]] = []
-        for conversation in conversations:
-            count = (
-                self.db.query(ConversationMessage)
-                .filter_by(conversation_id=conversation.id)
-                .count()
-            )
-            result.append((conversation, count))
-        return result
+        rows = query.order_by(Conversation.created_at.desc()).all()
+        return [(conversation, int(count)) for conversation, count in rows]
+
+    def rename_conversation(self, conversation_id: uuid.UUID, title: str) -> Conversation:
+        conversation = self.get_conversation(conversation_id)
+        conversation.title = title
+        self.db.commit()
+        self.db.refresh(conversation)
+        return conversation
 
     def get_conversation(self, conversation_id: uuid.UUID) -> Conversation:
         conversation = self.db.get(Conversation, conversation_id)

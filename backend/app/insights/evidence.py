@@ -41,15 +41,27 @@ _YEAR_RANGE = range(1900, 2100)
 _RELATIVE_TOLERANCE_PCT = 3.0
 _ABSOLUTE_TOLERANCE = 0.5
 
+# Results this small are shown to the LLM in full (see insight_max_context_rows),
+# so every numeric cell is a database-computed value it may legitimately cite.
+# Larger results deliberately do NOT contribute raw cells: with thousands of
+# values, a fabricated number would coincidentally fall within tolerance of
+# some cell, which would hollow out the check.
+_SMALL_RESULT_ROWS = 10
+
 
 @dataclass
 class VerifiedFacts:
     """Deterministically-computed numbers, keyed by short label, plus the
     plain-text description of how each was calculated. `numeric_values()` is
-    what generated statements are checked against."""
+    what generated statements are checked against.
+
+    `cell_values` holds raw numeric cells of a small executed result: they are
+    verified (Postgres computed them) but are not repeated as context lines,
+    since the rows themselves are already in the prompt."""
 
     facts: dict[str, Any] = field(default_factory=dict)
     calculations: dict[str, str] = field(default_factory=dict)
+    cell_values: list[float] = field(default_factory=list)
 
     def add(self, label: str, value: Any, calculation: str) -> None:
         if value is None:
@@ -66,6 +78,7 @@ class VerifiedFacts:
                 values.append(float(value))
             elif isinstance(value, dict):
                 values.extend(v for v in value.values() if isinstance(v, (int, float)) and not isinstance(v, bool))
+        values.extend(self.cell_values)
         return values
 
     def as_context_lines(self) -> list[str]:
@@ -85,10 +98,26 @@ def extract_verified_facts(result: AnalysisResult) -> VerifiedFacts:
     date_cols = [c for c in result.columns if c.type in _DATE_TYPES]
     other_cols = [c for c in result.columns if c.type not in _NUMERIC_TYPES and c.type not in _DATE_TYPES]
 
+    if result.row_count <= _SMALL_RESULT_ROWS:
+        for row in result.rows:
+            for col in numeric_cols:
+                number = to_number(row.get(col.name))
+                if number is not None:
+                    facts.cell_values.append(float(number))
+
     # Single value (KPI-style).
     if result.row_count == 1 and len(result.columns) == 1 and numeric_cols:
         value = to_number(result.rows[0].get(numeric_cols[0].name))
         facts.add(numeric_cols[0].name, value, "single aggregate value from the executed query")
+        return facts
+
+    # Single row, several columns (e.g. "top region" answered with LIMIT 1):
+    # every column of that one row is a fact computed by the database.
+    if result.row_count == 1:
+        row = result.rows[0]
+        for col in result.columns:
+            value = to_number(row.get(col.name)) if col in numeric_cols else row.get(col.name)
+            facts.add(col.name, value, "value from the executed query's single result row")
         return facts
 
     # Category + numeric (ranking-style): top/bottom + share of total.

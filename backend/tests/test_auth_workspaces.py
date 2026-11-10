@@ -128,6 +128,9 @@ def test_cross_user_dataset_and_children_are_invisible(auth_enabled, client, db_
     # Unauthorized mutations are rejected before the service can touch them.
     assert client.patch(f"/reports/{report.id}", json={"name": "stolen"}).status_code == 404
     assert client.delete(f"/dashboards/{dashboard.id}").status_code == 404
+    assert client.patch(f"/conversations/{conversation.id}", json={"title": "stolen"}).status_code == 404
+    db_session.refresh(conversation)
+    assert conversation.title == "Thread"
 
 
 def test_cross_workspace_data_models_and_investigations_are_invisible(
@@ -186,6 +189,11 @@ def test_viewer_can_read_but_cannot_mutate(auth_enabled, client, db_session):
     )
     assert client.delete(f"/datasets/{dataset.id}").status_code == 403
     assert client.patch(f"/reports/{report.id}", json={"name": "Nope"}).status_code == 403
+    conversation = Conversation(dataset_id=dataset.id, title="Thread")
+    db_session.add(conversation)
+    db_session.commit()
+    assert client.get(f"/conversations/{conversation.id}").status_code == 200
+    assert client.patch(f"/conversations/{conversation.id}", json={"title": "Nope"}).status_code == 403
 
 
 def test_editor_can_create_resources_in_their_workspace(auth_enabled, client, db_session):

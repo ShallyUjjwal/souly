@@ -120,6 +120,9 @@ class AnalystService:
             # error: the Analysis is marked generation_failed and returned
             # normally, the same way needs_clarification is -- not re-raised.
             analysis.execution_status = "generation_failed"
+            # Sanitized SoulyError code/message only (never provider text).
+            # AI_RATE_LIMITED tells the user to wait rather than rephrase.
+            metadata["error"] = {"code": exc.code, "message": exc.message}
             analysis.result_metadata = metadata
             self.db.commit()
             self.db.refresh(analysis)
@@ -181,6 +184,7 @@ class AnalystService:
                             sql=validation.normalized_sql,
                             result=execution_result,
                             visualization=visualization,
+                            profile=profile,
                         )
                         analysis.insights = insights.model_dump(mode="json")
                     except Exception:

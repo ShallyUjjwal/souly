@@ -12,6 +12,7 @@ from app.conversations.schemas import (
     ConversationMessageTurnResponse,
     ConversationResponse,
     ConversationSummaryResponse,
+    ConversationUpdateRequest,
     InvestigationRequest,
     MessageResponse,
 )
@@ -84,6 +85,19 @@ def get_conversation(
     messages carry only content and the analysis pointer."""
     service = ConversationService(db)
     conversation = service.get_conversation(conversation_id)
+    return _to_detail(conversation, service.get_messages(conversation_id))
+
+
+@router.patch("/{conversation_id}", response_model=ConversationResponse)
+def rename_conversation(
+    conversation_id: uuid.UUID,
+    payload: ConversationUpdateRequest,
+    db: Session = Depends(get_db),
+) -> ConversationResponse:
+    """Renames a conversation. Router-level require_workspace_access already
+    demands editor role on the conversation's workspace for non-GET methods."""
+    service = ConversationService(db)
+    conversation = service.rename_conversation(conversation_id, payload.title)
     return _to_detail(conversation, service.get_messages(conversation_id))
 
 

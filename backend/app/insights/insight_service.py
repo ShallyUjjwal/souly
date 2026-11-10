@@ -25,6 +25,7 @@ from app.insights.insight_generator import InsightGenerator
 from app.insights.schemas import BusinessInsightResponse, Insight, InsightEvidence, SuggestedAnalysis
 from app.models import Dataset
 from app.schemas.analysis_result import AnalysisResult
+from app.schemas.profile import DatasetProfileData
 from app.services.analysis_response_service import generate_deterministic_summary
 from app.visualization.schemas import VisualizationResponse
 
@@ -66,12 +67,74 @@ def _compact_result_representation(result: AnalysisResult, max_rows: int) -> str
     return "\n".join(lines)
 
 
-def _derive_suggested_analyses(plan: AnalysisPlan | None) -> list[SuggestedAnalysis]:
+def _label(column: str) -> str:
+    return column.replace("_", " ")
+
+
+def _derive_follow_ups(plan: AnalysisPlan, profile: DatasetProfileData | None) -> list[SuggestedAnalysis]:
+    """Follow-up questions for every non-driver analysis (Phase 7B).
+
+    Deterministic, never from the LLM, and only ever naming columns that exist
+    in the dataset (profile-classified, or the planner's candidates, which the
+    planner already filters to real column names). Never executed
+    automatically: the user decides whether to ask them.
+    """
+    if profile is not None:
+        real = {c.name for c in profile.column_profiles}
+        dimensions = [d for d in profile.dataset.likely_dimensions if d in real]
+        date_columns = [d for d in profile.dataset.likely_date_columns if d in real]
+        measures = [m for m in profile.dataset.likely_measures if m in real]
+    else:
+        real = set(plan.candidate_dimensions) | set(plan.candidate_metrics)
+        dimensions, date_columns, measures = list(plan.candidate_dimensions), [], list(plan.candidate_metrics)
+
+    metric = next((m for m in plan.metric_columns if m in real), None) or (measures[0] if measures else None)
+    if metric is None:
+        return []
+    metric_label = _label(metric)
+    analyzed = set(plan.group_by_columns)
+    suggestions: list[SuggestedAnalysis] = []
+
+    if plan.time_column is None and date_columns:
+        suggestions.append(
+            SuggestedAnalysis(
+                question=f"How has {metric_label} changed over time by {_label(date_columns[0])}?",
+                reason=f"This analysis did not look at {metric_label} over time.",
+                analysis_type=AnalysisType.TREND,
+            )
+        )
+    for dimension in dimensions:
+        if dimension in analyzed:
+            continue
+        suggestions.append(
+            SuggestedAnalysis(
+                question=f"What is {metric_label} by {_label(dimension)}?",
+                reason=f"{_label(dimension).title()} was not included in the current analysis.",
+                analysis_type=AnalysisType.AGGREGATION,
+            )
+        )
+    if analyzed and plan.analysis_type != AnalysisType.RANKING:
+        group = _label(plan.group_by_columns[0])
+        suggestions.append(
+            SuggestedAnalysis(
+                question=f"Which {group} has the highest {metric_label}?",
+                reason=f"Ranks the {group} values from this analysis.",
+                analysis_type=AnalysisType.RANKING,
+            )
+        )
+    return suggestions[:_MAX_SUGGESTED_ANALYSES]
+
+
+def _derive_suggested_analyses(
+    plan: AnalysisPlan | None, profile: DatasetProfileData | None = None
+) -> list[SuggestedAnalysis]:
     """Deterministic, never from the LLM: dimensions the dataset's own profile
     identified as candidates (Step 10) that were NOT actually part of this
     analysis become suggested follow-ups -- never claimed as drivers."""
-    if plan is None or plan.analysis_type != AnalysisType.DRIVER_ANALYSIS:
+    if plan is None:
         return []
+    if plan.analysis_type != AnalysisType.DRIVER_ANALYSIS:
+        return _derive_follow_ups(plan, profile)
     analyzed = set(plan.group_by_columns) | set(plan.metric_columns)
     suggestions = []
     for dimension in plan.candidate_dimensions:
@@ -104,6 +167,7 @@ class InsightService:
         sql: str | None,
         result: AnalysisResult,
         visualization: VisualizationResponse | None,
+        profile: DatasetProfileData | None = None,
     ) -> BusinessInsightResponse:
         if result.row_count == 0:
             # The query succeeded; it just matched nothing. Never ask the LLM
@@ -210,7 +274,7 @@ class InsightService:
             summary=summary,
             key_insights=key_insights,
             possible_drivers=possible_drivers,
-            suggested_analyses=_derive_suggested_analyses(plan),
+            suggested_analyses=_derive_suggested_analyses(plan, profile),
             limitations=limitations,
             generated=True,
         )

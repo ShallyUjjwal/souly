@@ -423,6 +423,11 @@ export const api = {
     return request<ConversationResponse>(`/conversations/${id}`);
   },
 
+  /** Renames a conversation (editor role required; title is trimmed server-side). */
+  renameConversation(id: string, title: string): Promise<ConversationResponse> {
+    return request<ConversationResponse>(`/conversations/${id}`, jsonInit("PATCH", { title }));
+  },
+
   /** Deletes the conversation and its messages; linked analyses remain. */
   async deleteConversation(id: string): Promise<void> {
     await request<void>(`/conversations/${id}`, { method: "DELETE" });

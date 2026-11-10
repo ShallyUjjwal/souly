@@ -92,6 +92,33 @@ def test_list_and_delete_conversation(make_client, dataset):
     assert client.delete(f"/conversations/{created['id']}").status_code == 404
 
 
+def test_rename_conversation_persists_and_validates(make_client, dataset):
+    client = make_client(_kpi_fake(dataset.table_name))
+    created = client.post("/conversations", json={"dataset_id": str(dataset.id), "title": "Old"}).json()
+
+    renamed = client.patch(f"/conversations/{created['id']}", json={"title": "  Q3 revenue  "})
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "Q3 revenue"  # trimmed
+    assert client.get(f"/conversations/{created['id']}").json()["title"] == "Q3 revenue"
+
+    for bad in ({"title": "   "}, {"title": ""}, {"title": "x" * 256}, {}):
+        response = client.patch(f"/conversations/{created['id']}", json=bad)
+        assert response.status_code == 422, bad
+    assert client.patch(f"/conversations/{uuid.uuid4()}", json={"title": "x"}).status_code == 404
+
+
+def test_list_message_counts_are_per_conversation(make_client, dataset):
+    """Guards the grouped COUNT that replaced one query per conversation."""
+    client = make_client(_kpi_fake(dataset.table_name))
+    busy = client.post("/conversations", json={"dataset_id": str(dataset.id), "title": "busy"}).json()
+    quiet = client.post("/conversations", json={"dataset_id": str(dataset.id), "title": "quiet"}).json()
+    client.post(f"/conversations/{busy['id']}/messages", json={"content": "What is total revenue?"})
+
+    counts = {c["id"]: c["message_count"] for c in client.get("/conversations").json()}
+    assert counts[busy["id"]] == 2  # user + assistant
+    assert counts[quiet["id"]] == 0
+
+
 # ------------------------------------------------------------------- turns
 
 

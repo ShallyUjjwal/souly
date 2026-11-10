@@ -96,6 +96,47 @@ def test_extract_facts_decimal_precision_preserved_in_values():
     assert facts.facts["avg_revenue"] == 1234.5678901234567890
 
 
+def test_extract_facts_single_row_multi_column():
+    """Phase 7B live regression: a LIMIT 1 ranking answer (one row, two
+    columns) used to produce no facts at all."""
+    result = AnalysisResult(
+        columns=[ResultColumn(name="region", type="string"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"region": "South", "revenue": "320"}],
+        row_count=1,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert facts.facts == {"region": "South", "revenue": 320.0}
+    assert statement_numbers_are_supported("South leads with 320 in revenue.", facts.numeric_values())
+    assert not statement_numbers_are_supported("South leads with 999 in revenue.", facts.numeric_values())
+
+
+def test_small_result_cells_are_verified_values():
+    # The middle row (South, 98000) is neither top nor bottom; it is still a
+    # number Postgres computed and the model was shown.
+    facts = extract_verified_facts(_ranking_result())
+    assert statement_numbers_are_supported("South generated 98,000 in revenue.", facts.numeric_values())
+    # Cells are not duplicated into the prompt's verified-fact lines.
+    assert not any("98000" in line for line in facts.as_context_lines())
+
+
+def test_large_result_cells_are_not_blanket_verified():
+    rows = [{"day": f"d{i}", "revenue": str(1000 * (i + 1))} for i in range(50)]
+    result = AnalysisResult(
+        columns=[ResultColumn(name="day", type="string"), ResultColumn(name="revenue", type="numeric")],
+        rows=rows,
+        row_count=50,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert facts.cell_values == []
+    # 25,000 is a cell but not an aggregate fact (top 50,000, bottom 1,000,
+    # difference 49,000); for large results it must not pass merely because
+    # it coincides with some row.
+    assert not statement_numbers_are_supported("Revenue was 25,000 on one day.", facts.numeric_values())
+    assert statement_numbers_are_supported("The best day reached 50,000.", facts.numeric_values())
+
+
 # --------------------------------------------------------- column validation
 
 
