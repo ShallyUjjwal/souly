@@ -4,6 +4,7 @@ import {
   ACCESS_COOKIE,
   CSRF_COOKIE,
   csrfCookieOptions,
+  GUEST_COOKIE,
   newCsrfToken,
   REFRESH_COOKIE,
 } from "@/lib/auth-cookies";
@@ -20,6 +21,7 @@ import { safeNextPath } from "@/lib/auth";
  */
 
 const PUBLIC_PATHS = [
+  "/welcome",
   "/login",
   "/register",
   "/forgot-password",
@@ -55,10 +57,18 @@ export function middleware(request: NextRequest) {
   const hasSession = Boolean(
     request.cookies.get(ACCESS_COOKIE)?.value || request.cookies.get(REFRESH_COOKIE)?.value,
   );
+  const hasGuestCookie = Boolean(request.cookies.get(GUEST_COOKIE)?.value);
   const isPublic = PUBLIC_PATHS.some((base) => matches(pathname, base));
 
   let response: NextResponse;
-  if (!hasSession && !isPublic && !guestAccess()) {
+  if (pathname === "/" && !hasSession && !hasGuestCookie) {
+    // First visit: show the welcome page instead of an immediate sign-in
+    // redirect. It offers guest access (when enabled), sign-in and sign-up.
+    response = redirectTo(request, "/welcome");
+  } else if (pathname === "/welcome" && hasSession) {
+    // Signed in: the welcome page has nothing to offer, go to the workspace.
+    response = redirectTo(request, "/");
+  } else if (!hasSession && !isPublic && !guestAccess()) {
     response = redirectTo(request, "/login", `${pathname}${search}`);
   } else if (
     hasSession &&

@@ -8,6 +8,7 @@ import { MobileSidebar, Sidebar } from "./sidebar";
 import { TopBar } from "./top-bar";
 
 const WITHOUT_SHELL = [
+  "/welcome",
   "/login",
   "/register",
   "/forgot-password",

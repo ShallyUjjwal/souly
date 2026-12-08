@@ -29,7 +29,8 @@ const AUTH_MESSAGES: Record<string, string> = {
   CROSS_ORIGIN_REQUEST: "This request was blocked for your security. Reload the page and try again.",
   BACKEND_UNREACHABLE: "Souly is unreachable right now. Try again in a moment.",
   NETWORK_ERROR: "Souly is unreachable right now. Try again in a moment.",
-  BACKEND_NOT_CONFIGURED: "Sign-in is not configured on this deployment yet.",
+  BACKEND_NOT_CONFIGURED:
+    "Sign-in is not configured on this deployment yet. The site owner needs to finish setting up the server.",
   TOKEN_EXPIRED: "Your session expired. Please sign in again.",
   INVALID_REFRESH_TOKEN: "Your session expired. Please sign in again.",
   REFRESH_TOKEN_REUSED: "Your session expired. Please sign in again.",

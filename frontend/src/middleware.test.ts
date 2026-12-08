@@ -61,6 +61,45 @@ describe("protected routes", () => {
   });
 });
 
+describe("landing page", () => {
+  for (const guest of ["false", "true"]) {
+    it(`shows the welcome page, not sign-in, to a first-time visitor (guest access ${guest})`, async () => {
+      vi.stubEnv("SOULY_GUEST_ACCESS", guest);
+      const response = await run("/");
+      expect(response.status).toBe(307);
+      const location = new URL(response.headers.get("location")!);
+      expect(location.pathname).toBe("/welcome");
+      expect(location.search).toBe("");
+    });
+  }
+
+  it("keeps the welcome page public", async () => {
+    expect((await run("/welcome")).headers.get("location")).toBeNull();
+  });
+
+  it("opens the app for a browser that already has a session or a guest cookie", async () => {
+    vi.stubEnv("SOULY_GUEST_ACCESS", "true");
+    expect((await run("/", "souly_access=a.b.c")).headers.get("location")).toBeNull();
+    expect((await run("/", "souly_refresh=r-1")).headers.get("location")).toBeNull();
+    expect((await run("/", "souly_guest=g-1")).headers.get("location")).toBeNull();
+  });
+
+  it("sends a signed-in user from the welcome page to the workspace", async () => {
+    const response = await run("/welcome", "souly_refresh=r-1");
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/");
+  });
+
+  it("does not trust foreign cookies for the landing decision", async () => {
+    const response = await run("/", "sb-project-auth-token=whatever");
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/welcome");
+  });
+
+  it("still protects every other page from signed-out visitors", async () => {
+    const response = await run("/datasets");
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
+  });
+});
+
 describe("auth pages for signed-in users", () => {
   it("redirects to the safe next path", async () => {
     const response = await run("/login?next=/reports/r1", "souly_refresh=r-1");

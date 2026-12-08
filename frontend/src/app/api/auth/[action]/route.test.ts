@@ -141,6 +141,35 @@ describe("POST /api/auth/login", () => {
   });
 });
 
+describe("production configuration errors", () => {
+  it("reports a missing backend URL clearly and logs only the variable name", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SOULY_BACKEND_URL", "");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { POST } = await import("./route");
+    const response = await POST(post("login", { email: "a@b.co", password: "pw" }), ctx("login"));
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body.error.code).toBe("BACKEND_NOT_CONFIGURED");
+    expect(fetchMock).not.toHaveBeenCalled();
+    const logged = log.mock.calls.flat().join(" ");
+    expect(logged).toContain("SOULY_BACKEND_URL");
+    expect(logged).not.toContain("server-side-key");
+    log.mockRestore();
+  });
+
+  it("reports a missing API key by name without printing any secret", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SOULY_API_KEY", "");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { POST } = await import("./route");
+    const response = await POST(post("login", { email: "a@b.co", password: "pw" }), ctx("login"));
+    expect((await response.json()).error.code).toBe("BACKEND_NOT_CONFIGURED");
+    expect(log.mock.calls.flat().join(" ")).toContain("SOULY_API_KEY");
+    log.mockRestore();
+  });
+});
+
 describe("POST /api/auth/register", () => {
   it("signs the new user in with cookies", async () => {
     fetchMock.mockResolvedValue(json(201, SESSION));

@@ -26,6 +26,7 @@ import {
   type SessionTokens,
 } from "@/lib/auth-cookies";
 import { backendConfig, postBackendAuth, type BackendJson } from "@/lib/auth-session";
+import { reportMissingBackendConfig } from "@/lib/config-diagnostics";
 import { WORKSPACE_COOKIE } from "@/lib/workspace";
 
 export const runtime = "nodejs";
@@ -126,9 +127,11 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
 
   const config = backendConfig();
   if (config.isProduction && !config.apiKey) {
+    reportMissingBackendConfig("SOULY_API_KEY");
     return error(503, "BACKEND_NOT_CONFIGURED", "The backend API key is not configured on this server.");
   }
   if (!config.backendUrl.trim()) {
+    reportMissingBackendConfig("SOULY_BACKEND_URL");
     return error(503, "BACKEND_NOT_CONFIGURED", "The backend URL is not configured on this server.");
   }
 

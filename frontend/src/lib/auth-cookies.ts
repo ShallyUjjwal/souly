@@ -13,6 +13,8 @@
 export const ACCESS_COOKIE = "souly_access";
 export const REFRESH_COOKIE = "souly_refresh";
 export const CSRF_COOKIE = "souly_csrf";
+/** HttpOnly guest-session cookie issued by the backend (see lib/backend-proxy.ts). */
+export const GUEST_COOKIE = "souly_guest";
 export const CSRF_HEADER = "x-csrf-token";
 
 const CSRF_MAX_AGE = 60 * 60 * 24 * 30;

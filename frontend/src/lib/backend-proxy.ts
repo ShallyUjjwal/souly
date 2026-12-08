@@ -12,7 +12,9 @@
  * identity token is ever forwarded.
  */
 
+import { GUEST_COOKIE } from "@/lib/auth-cookies";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "@/lib/auth-session";
+import { reportMissingBackendConfig } from "@/lib/config-diagnostics";
 
 export interface BackendProxyConfig {
   backendUrl: string;
@@ -41,7 +43,7 @@ const FORWARDED_RESPONSE_HEADERS = [
   "last-modified",
 ];
 
-export const GUEST_COOKIE = "souly_guest";
+export { GUEST_COOKIE };
 
 /** Extracts only the guest cookie; Souly session cookies stay on this host. */
 export function guestCookieFrom(header: string | null): string | undefined {
@@ -97,6 +99,7 @@ export async function proxyBackendRequest(
 
   // Fail closed rather than calling an open backend from a production frontend.
   if (config.isProduction && !config.apiKey) {
+    reportMissingBackendConfig("SOULY_API_KEY");
     return errorResponse(
       503,
       "BACKEND_NOT_CONFIGURED",
@@ -107,6 +110,7 @@ export async function proxyBackendRequest(
   // Never silently fall back to a loopback backend in production. A missing
   // URL is a deployment configuration error and must be visible as such.
   if (!config.backendUrl.trim()) {
+    reportMissingBackendConfig("SOULY_BACKEND_URL");
     return errorResponse(
       503,
       "BACKEND_NOT_CONFIGURED",

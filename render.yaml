@@ -46,8 +46,11 @@ services:
         value: "true"
       - key: AUTH_REQUIRE_EMAIL_VERIFICATION
         value: "false"                # no email provider yet
+      # Guest access powers "Continue as guest" on the landing page. Guests get
+      # a private, time-limited, quota-limited session and never an account or
+      # workspace. Keep this in step with SOULY_GUEST_ACCESS on the frontend.
       - key: GUEST_ACCESS_ENABLED
-        value: "false"
+        value: "true"
       - key: CORS_ORIGINS
         sync: false                   # https://<frontend>.onrender.com (no path)
       - key: PUBLIC_BASE_URL
@@ -102,6 +105,6 @@ services:
       - key: SOULY_BACKEND_URL
         sync: false                   # the BACKEND's public https URL (copy it from the backend service page)
       - key: SOULY_GUEST_ACCESS
-        value: "false"
+        value: "true"                 # must match GUEST_ACCESS_ENABLED on the backend
       - key: SOULY_MAX_REQUEST_BYTES
         value: "12582912"
