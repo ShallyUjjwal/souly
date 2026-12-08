@@ -2,81 +2,102 @@
 
 Upload a CSV or Excel file, ask a question in plain English, and get an answer backed by your data.
 
-The AI proposes a SQL query. The backend validates it (read-only, limited to your dataset), runs it on PostgreSQL, and shows the result with the evidence. Every number comes from an executed query.
+Souly is an AI-powered business analytics platform that transforms raw data into actionable insights.
+
+The AI proposes a SQL query. The backend validates it (read-only and restricted to the permitted dataset), executes it against PostgreSQL, and presents the results with supporting evidence. Every reported number is backed by an executed query.
 
 ## What it does
 
-- **Datasets:** upload CSV, Excel (multi-sheet) and JSON files; Souly profiles them, detects column types and data quality issues, and lets you review and fix the schema
-- **Ask Souly:** ask a business question in plain English and get a chart, a table, the SQL that was run, and a plain-language insight, with follow-up questions that keep context
-- **AI Analyst:** give a broad goal and it proposes a step-by-step investigation plan, which you approve before it runs
-- **Insights:** trends, comparisons, anomalies and key drivers, each tied to the query that produced it
-- **Explore:** build your own charts by picking fields, aggregations, filters and sorting, with no SQL needed
-- **Dashboards:** arrange verified charts and KPIs into saved boards
-- **Data models:** link several tables with relationships so questions can span them
-- **Reports:** turn analyses into structured reports with AI-assisted summaries, then export to PDF or PowerPoint, share by link, or schedule delivery
-- **Workspaces:** sign in with your own account; each workspace's data is private and isolated
+- **Datasets:** Upload CSV, Excel (including multiple sheets), and JSON files. Souly profiles the data, detects column types and data-quality issues, and lets you review and correct the schema.
+- **Ask Souly:** Ask business questions in plain English and receive charts, tables, executed SQL, and plain-language insights. Follow-up questions retain context.
+- **AI Analyst:** Provide a broad business goal and Souly proposes a step-by-step investigation plan for your approval before execution.
+- **Insights:** Discover trends, comparisons, anomalies, and key drivers, with each insight linked to the query that produced it.
+- **Explore:** Build charts by selecting fields, aggregations, filters, and sorting without writing SQL.
+- **Dashboards:** Arrange verified charts and KPIs into saved dashboards.
+- **Data models:** Connect multiple tables through defined relationships so questions can span datasets.
+- **Reports:** Turn analyses into structured reports with AI-assisted summaries. Export to PDF or PowerPoint, share reports by link, or schedule delivery.
+- **Workspaces:** Sign in with your own account. Each workspace's data is private and isolated.
 
-## Tech
+## AI evaluation and reliability
 
-- **Frontend:** Next.js, React, TypeScript (`frontend/`)
-- **Backend:** FastAPI, SQLAlchemy, Alembic (`backend/`)
+Souly uses an evaluation process to assess the quality and reliability of its AI-generated outputs.
+
+- **Programmatic evaluations:** Automated checks assess SQL validity, query execution, evidence verification, and expected output behaviour.
+- **Human evaluations:** Manual review helps assess AI-generated answers, insights, and reports for correctness, relevance, and usefulness.
+- **Evidence-based verification:** Results are checked against executed queries so generated insights are grounded in actual database results.
+- **Regression testing:** Automated tests help identify issues when changes are made to the application or AI workflows.
+
+The goal is to make AI-generated business analysis more reliable, traceable, and verifiable.
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | Next.js, React, TypeScript |
+| Backend | Python, FastAPI, SQLAlchemy |
+| Database | PostgreSQL |
+| Database migrations | Alembic |
+| AI provider | Groq (OpenAI-compatible API) |
+| Observability | Langfuse Cloud (optional) |
+| Evaluation | Programmatic evaluations and human review |
+| Deployment | Docker, Render |
+
+## Local development
+
+For local development, you need:
+
+- Node.js 22
+- Python 3.12+
+- PostgreSQL
+
+See the [Local Development Guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/deployment/LOCAL_DEVELOPMENT.md) for setup instructions and environment configuration.
+
+## Docker
+
+Souly includes Docker configuration for running the application locally. See the repository's Docker Compose configuration and deployment documentation for setup details.
+
+## Testing and evaluation
+
+Souly includes backend and frontend automated test suites. Its evaluation approach also includes programmatic checks and human review to assess AI output quality and reliability.
+
+See the [Testing Documentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/testing/TESTING.md) for details.
+
+## Deployment
+
+### Render
+
+Souly supports deployment using Docker and Render. The deployment architecture uses separate services for:
+
+- **Frontend:** Next.js
+- **Backend:** FastAPI
 - **Database:** PostgreSQL
-- **AI:** Groq (OpenAI-compatible), optional Langfuse tracing
 
-## Run locally
+Deployment resources:
 
-You need Node 22, Python 3.12+ and PostgreSQL.
+- [Render deployment guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/RENDER_DEPLOYMENT.md)
+- [Render Blueprint configuration](https://github.com/ShallyUjjwal/souly/blob/main/render.yaml)
 
-**Backend**
-```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env             # then fill in your values
-python -m alembic upgrade head
-uvicorn app.main:app --reload --port 8000
-```
+### Self-hosted production deployment
 
-**Frontend**
-```bash
-cd frontend
-npm install
-cp .env.example .env.local       # then fill in your values
-npm run dev
-```
-
-Open http://localhost:3000.
-
-## Run with Docker
-
-```bash
-cp .env.example .env             # fill in every value
-docker compose up --build
-```
-
-## Tests
-
-```bash
-cd backend && python -m pytest -q
-cd frontend && npm test
-```
-
-## Deploy
-
-- Render (free staging): [docs/RENDER_DEPLOYMENT.md](docs/RENDER_DEPLOYMENT.md), using [render.yaml](render.yaml)
-- Production on your own server: [docs/deployment/PRODUCTION_DEPLOYMENT_GUIDE.md](docs/deployment/PRODUCTION_DEPLOYMENT_GUIDE.md)
+For deployment on your own infrastructure, see the [Production Deployment Guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/deployment/PRODUCTION_DEPLOYMENT_GUIDE.md).
 
 ## Documentation
 
-Everything else is in [docs/](docs/README.md):
+Detailed project documentation is available in the [`docs/`](https://github.com/ShallyUjjwal/souly/blob/main/docs/README.md) directory.
 
-- Product: [PRD](docs/product/PRD/Souly_PRD.md), [presentation](docs/product/presentations/Souly_Presentation.pptx)
-- [Architecture](docs/architecture/ARCHITECTURE.md)
-- [Security](docs/security/SECURITY.md)
-- [Testing](docs/testing/TESTING.md)
-- [Local development details](docs/deployment/LOCAL_DEVELOPMENT.md)
+- **Product:** [Product Requirements Document](https://github.com/ShallyUjjwal/souly/blob/main/docs/product/PRD/Souly_PRD.md), [Project Presentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/product/presentations/Souly_Presentation.pptx)
+- **Architecture:** [Architecture Documentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/architecture/ARCHITECTURE.md)
+- **Security:** [Security Documentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/security/SECURITY.md)
+- **Testing:** [Testing Documentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/testing/TESTING.md)
+- **Local Development:** [Local Development Guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/deployment/LOCAL_DEVELOPMENT.md)
 
 ## Security
 
-Never commit `.env` files or API keys. The backend refuses to start in production without auth, strong secrets and explicit CORS settings.
+- Never commit `.env` files, API keys, passwords, or other secrets.
+- Production startup requires authentication, strong secrets, and explicitly configured CORS settings.
+- SQL execution is restricted through backend validation and read-only query controls.
+- Workspace data is isolated to protect user information.
+
+---
+
+**Souly AI — From raw data to evidence-backed business insights.**
