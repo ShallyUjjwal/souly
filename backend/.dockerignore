@@ -15,3 +15,6 @@ storage/exports/
 !.env.example
 *.log
 .git/
+*.db
+*.sqlite3
+*.dump

@@ -30,7 +30,8 @@ USER souly
 
 EXPOSE 8000
 
-# Entrypoint applies pending migrations, then starts the ASGI server.
+# Entrypoint applies pending migrations, then starts the ASGI server on $PORT
+# (Render injects it; defaults to 8000 for Docker Compose).
 # All configuration comes from the environment (DATABASE_URL, SOULY_API_KEY,
 # AI_*, CORS_ORIGINS); nothing is baked in at build time.
 #
@@ -45,4 +46,4 @@ EXPOSE 8000
 # One worker on purpose: rate limits, the report scheduler, guest purge and
 # BFF refresh coordination are in-process (docs/deployment/DEPLOYMENT.md). A bounded
 # graceful shutdown keeps container restarts from waiting on hung requests.
-ENTRYPOINT ["/bin/sh", "-c", "python -m app.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --timeout-graceful-shutdown 30 --no-access-log"]
+ENTRYPOINT ["/bin/sh", "-c", "python -m app.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --timeout-graceful-shutdown 30 --no-access-log"]

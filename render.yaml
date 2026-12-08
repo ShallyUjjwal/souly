@@ -33,8 +33,7 @@ services:
     healthCheckPath: /health
     envVars:
       - fromGroup: souly-shared
-      - key: PORT
-        value: "8000"                 # the image entrypoint binds 8000
+      # PORT is injected by Render; the image binds $PORT (default 8000).
       - key: ENVIRONMENT
         value: production
       - key: DATABASE_URL
@@ -57,6 +56,12 @@ services:
         value: "true"
       - key: RATE_LIMIT_ENABLED
         value: "true"
+      # Free web services cannot receive private-network traffic, so the frontend
+      # reaches this service over its public URL and every user shares ONE
+      # client address (the frontend's). The per-IP limit is therefore raised;
+      # per-email login throttling still protects individual accounts.
+      - key: RATE_LIMIT_REQUESTS
+        value: "600"
       - key: AUTH_RATE_LIMIT_ENABLED
         value: "true"
       - key: MAX_UPLOAD_SIZE_MB
@@ -95,7 +100,7 @@ services:
       - key: HOSTNAME
         value: 0.0.0.0
       - key: SOULY_BACKEND_URL
-        sync: false                   # http://souly-backend:8000 (private network)
+        sync: false                   # the BACKEND's public https URL (copy it from the backend service page)
       - key: SOULY_GUEST_ACCESS
         value: "false"
       - key: SOULY_MAX_REQUEST_BYTES
