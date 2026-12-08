@@ -6,10 +6,15 @@ The AI proposes a SQL query. The backend validates it (read-only, limited to you
 
 ## What it does
 
-- Upload CSV, Excel and JSON datasets and review the detected schema
-- Ask questions and get charts, tables and insights
-- Build dashboards and reports, and export them as PDF or PowerPoint
-- Sign in with your own account; each workspace's data is private
+- **Datasets:** upload CSV, Excel (multi-sheet) and JSON files; Souly profiles them, detects column types and data quality issues, and lets you review and fix the schema
+- **Ask Souly:** ask a business question in plain English and get a chart, a table, the SQL that was run, and a plain-language insight, with follow-up questions that keep context
+- **AI Analyst:** give a broad goal and it proposes a step-by-step investigation plan, which you approve before it runs
+- **Insights:** trends, comparisons, anomalies and key drivers, each tied to the query that produced it
+- **Explore:** build your own charts by picking fields, aggregations, filters and sorting, with no SQL needed
+- **Dashboards:** arrange verified charts and KPIs into saved boards
+- **Data models:** link several tables with relationships so questions can span them
+- **Reports:** turn analyses into structured reports with AI-assisted summaries, then export to PDF or PowerPoint, share by link, or schedule delivery
+- **Workspaces:** sign in with your own account; each workspace's data is private and isolated
 
 ## Tech
 
