@@ -42,48 +42,7 @@ The goal is to make AI-generated business analysis more reliable, traceable, and
 | Evaluation | Programmatic evaluations and human review |
 | Deployment | Docker, Render |
 
-## Local development
-
-For local development, you need:
-
-- Node.js 22
-- Python 3.12+
-- PostgreSQL
-
-See the [Local Development Guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/deployment/LOCAL_DEVELOPMENT.md) for setup instructions and environment configuration.
-
-## Docker
-
-Souly includes Docker configuration for running the application locally. See the repository's Docker Compose configuration and deployment documentation for setup details.
-
-## Testing and evaluation
-
-Souly includes backend and frontend automated test suites. Its evaluation approach also includes programmatic checks and human review to assess AI output quality and reliability.
-
-See the [Testing Documentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/testing/TESTING.md) for details.
-
-## Deployment
-
-### Render
-
-Souly supports deployment using Docker and Render. The deployment architecture uses separate services for:
-
-- **Frontend:** Next.js
-- **Backend:** FastAPI
-- **Database:** PostgreSQL
-
-Deployment resources:
-
-- [Render deployment guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/RENDER_DEPLOYMENT.md)
-- [Render Blueprint configuration](https://github.com/ShallyUjjwal/souly/blob/main/render.yaml)
-
-### Self-hosted production deployment
-
-For deployment on your own infrastructure, see the [Production Deployment Guide](https://github.com/ShallyUjjwal/souly/blob/main/docs/deployment/PRODUCTION_DEPLOYMENT_GUIDE.md).
-
 ## Documentation
-
-Detailed project documentation is available in the [`docs/`](https://github.com/ShallyUjjwal/souly/blob/main/docs/README.md) directory.
 
 - **Product:** [Product Requirements Document](https://github.com/ShallyUjjwal/souly/blob/main/docs/product/PRD/Souly_PRD.md), [Project Presentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/product/presentations/Souly_Presentation.pptx)
 - **Architecture:** [Architecture Documentation](https://github.com/ShallyUjjwal/souly/blob/main/docs/architecture/ARCHITECTURE.md)
