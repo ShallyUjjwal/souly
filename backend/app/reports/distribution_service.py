@@ -11,10 +11,13 @@ cryptographically random capability token.
 
 import hashlib
 import logging
+import re
 import secrets
+import unicodedata
 import uuid
 from datetime import datetime, time as dt_time, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
@@ -55,6 +58,34 @@ logger = logging.getLogger(__name__)
 
 def _sha256(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+_FILENAME_UNSAFE = re.compile(r"[^\w.-]+")
+_ASCII_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
+_FILENAME_MAX = 80
+
+
+def _filename_stem(text: str, unsafe: re.Pattern[str]) -> str:
+    stem = re.sub(r"-{2,}", "-", unsafe.sub("-", text)).strip("-._")
+    return stem[:_FILENAME_MAX].strip("-._")
+
+
+def export_filename(report_name: str | None, created_at: datetime, export_format: str) -> tuple[str, str]:
+    """Download names for an export: "<report name>-<YYYY-MM-DD>.<format>".
+    Returns (ASCII fallback, Unicode name). Anything that is not a letter,
+    digit, "_", "." or "-" becomes "-", so quotes, slashes and line breaks
+    can never reach the Content-Disposition header."""
+    unicode_stem = _filename_stem(report_name or "", _FILENAME_UNSAFE)
+    ascii_text = unicodedata.normalize("NFKD", unicode_stem).encode("ascii", "ignore").decode("ascii")
+    ascii_stem = _filename_stem(ascii_text, _ASCII_UNSAFE) or "report"
+    day = created_at.strftime("%Y-%m-%d")
+    return f"{ascii_stem}-{day}.{export_format}", f"{unicode_stem or 'report'}-{day}.{export_format}"
+
+
+def content_disposition(filename: tuple[str, str]) -> str:
+    """RFC 6266 attachment header with an RFC 5987 UTF-8 name."""
+    ascii_name, unicode_name = filename
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(unicode_name, safe='')}"
 
 
 def _build_snapshot(db: Session, report: Report, detail: dict[str, Any]) -> dict[str, Any]:
@@ -167,7 +198,8 @@ class ReportSharingService:
                 block_type=b.get("block_type", "text"),
                 title=b.get("title"),
                 description=b.get("description"),
-                content=b.get("content"),
+                content=_public_content(b.get("block_type"), b.get("content")),
+                kpi_metric=_public_kpi_metric(b.get("block_type"), b.get("configuration")),
                 width=b.get("width", 1),
                 position=b.get("position", 0),
                 section_index=section_index_by_id.get(b.get("section_id")),
@@ -196,6 +228,27 @@ class ReportSharingService:
             blocks=shared_blocks,
             shared_at=datetime.now(timezone.utc).isoformat(),
         )
+
+
+# Presentation keys a shared (public) block may carry. Provenance keys such
+# as ai_action_id / source_analysis_ids are internal ids and never leave.
+_PUBLIC_CONTENT_KEYS = {"text": ("body", "variant"), "title": ("text",)}
+
+
+def _public_content(block_type: str | None, content: Any) -> dict[str, Any] | None:
+    if not isinstance(content, dict):
+        return None
+    keys = _PUBLIC_CONTENT_KEYS.get(block_type or "")
+    if keys is None:
+        return None
+    return {k: content[k] for k in keys if k in content}
+
+
+def _public_kpi_metric(block_type: str | None, configuration: Any) -> str | None:
+    if block_type != "kpi" or not isinstance(configuration, dict):
+        return None
+    metric = configuration.get("metric")
+    return metric if isinstance(metric, str) else None
 
 
 class ReportExportService:
@@ -298,7 +351,7 @@ class ReportExportService:
             .all()
         )
 
-    def get_export_file(self, report_id: uuid.UUID, export_id: uuid.UUID) -> tuple[ReportExport, str, bytes]:
+    def get_export_file(self, report_id: uuid.UUID, export_id: uuid.UUID) -> tuple[ReportExport, tuple[str, str], bytes]:
         """Returns (export, filename, bytes) for download. The export must
         belong to the report and have a stored file."""
         record = self.db.get(ReportExport, export_id)
@@ -318,7 +371,8 @@ class ReportExportService:
                 message="The exported file is no longer available (it may have been cleaned up). Generate a new export.",
                 status_code=410,
             ) from exc
-        filename = f"{record.format}-export-{record.created_at.strftime('%Y%m%d')}.{record.format}"
+        report = self.db.get(Report, report_id)
+        filename = export_filename(report.name if report else None, record.created_at, record.format)
         return record, filename, data
 
     def read_export(self, record: ReportExport) -> ReportExportRead:

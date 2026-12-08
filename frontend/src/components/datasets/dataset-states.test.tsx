@@ -89,6 +89,15 @@ describe("DatasetHealthCard", () => {
     expect(screen.getByText(/5 duplicate rows \(5\.0%\)/i)).toBeInTheDocument();
   });
 
+  it("shows the documented heuristic score when the profile provides one", () => {
+    render(
+      <DatasetHealthCard
+        profile={profile({ quality_score: 72.5, quality_band: "fair" })}
+      />,
+    );
+    expect(screen.getByText("Quality 73/100")).toBeInTheDocument();
+  });
+
   it("renders no flag list when the profile is clean", () => {
     render(
       <DatasetHealthCard

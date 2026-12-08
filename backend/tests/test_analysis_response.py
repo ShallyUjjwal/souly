@@ -70,6 +70,22 @@ def test_kpi_summary(service, dataset_id):
     assert response.result.row_count == 1
 
 
+def test_evidence_carries_the_dataset_display_name(service, dataset_id):
+    analysis = FakeAnalysis(
+        execution_status="completed",
+        analysis_type="kpi",
+        result_metadata=_result_metadata(
+            rows=[{"total_revenue": "10"}],
+            columns=[{"name": "total_revenue", "type": "numeric"}],
+        ),
+    )
+
+    response = service.build(analysis, dataset_id, dataset_name="Sales")
+
+    assert response.evidence.dataset_name == "Sales"
+    assert service.build(analysis, dataset_id).evidence.dataset_name is None
+
+
 # --------------------------------------------------------------------- ranking
 
 
@@ -117,6 +133,130 @@ def test_trend_summary_first_vs_last(service, dataset_id):
     assert "increased" in response.summary
     assert "100" in response.summary
     assert "150" in response.summary
+
+
+def _trend_analysis(rows):
+    return FakeAnalysis(
+        execution_status="completed",
+        analysis_type="trend",
+        generated_sql='SELECT month, revenue FROM "t" ORDER BY month',
+        result_metadata=_result_metadata(
+            rows=rows,
+            columns=[{"name": "month", "type": "date"}, {"name": "revenue", "type": "numeric"}],
+        ),
+    )
+
+
+def test_trend_summary_ascending_rows_uses_earliest_to_latest(service, dataset_id):
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "2024-01-01", "revenue": "100"},
+                {"month": "2024-02-01", "revenue": "120"},
+                {"month": "2024-03-01", "revenue": "150"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary == "Revenue increased from 100 (2024-01-01) to 150 (2024-03-01)."
+
+
+def test_trend_summary_descending_rows_is_still_chronological(service, dataset_id):
+    """ORDER BY month DESC must not turn a rise into a fall."""
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "2024-03-01", "revenue": "150"},
+                {"month": "2024-02-01", "revenue": "120"},
+                {"month": "2024-01-01", "revenue": "100"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary == "Revenue increased from 100 (2024-01-01) to 150 (2024-03-01)."
+
+
+def test_trend_summary_unordered_rows_are_sorted_by_date(service, dataset_id):
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "2024-03-01", "revenue": "150"},
+                {"month": "2024-01-01", "revenue": "100"},
+                {"month": "2024-02-01", "revenue": "120"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary == "Revenue increased from 100 (2024-01-01) to 150 (2024-03-01)."
+
+
+def test_trend_summary_declining_rows_unordered_still_decreases(service, dataset_id):
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "2024-01-01", "revenue": "520000"},
+                {"month": "2024-04-01", "revenue": "424000"},
+                {"month": "2024-02-01", "revenue": "480000"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary == "Revenue decreased from 520,000 (2024-01-01) to 424,000 (2024-04-01)."
+
+
+def test_trend_summary_datetime_with_offsets_orders_correctly(service, dataset_id):
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "2024-02-01T00:00:00+00:00", "revenue": "150"},
+                {"month": "2024-01-01T00:00:00Z", "revenue": "100"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert "increased" in response.summary
+    assert response.summary.startswith("Revenue increased from 100")
+
+
+def test_trend_summary_invalid_date_produces_no_trend(service, dataset_id):
+    """An unorderable date must yield no summary, never a guessed trend."""
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "not-a-date", "revenue": "100"},
+                {"month": "2024-02-01", "revenue": "150"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary is None
+
+
+def test_trend_summary_missing_date_produces_no_trend(service, dataset_id):
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": None, "revenue": "100"},
+                {"month": "2024-02-01", "revenue": "150"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary is None
+
+
+def test_trend_summary_duplicate_dates_produce_no_trend(service, dataset_id):
+    """With two rows on the same timestamp there is no unambiguous endpoint."""
+    response = service.build(
+        _trend_analysis(
+            [
+                {"month": "2024-01-01", "revenue": "100"},
+                {"month": "2024-01-01", "revenue": "150"},
+            ]
+        ),
+        dataset_id,
+    )
+    assert response.summary is None
 
 
 def test_trend_direction_helper_matches_first_last_comparison():

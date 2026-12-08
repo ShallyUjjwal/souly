@@ -68,6 +68,8 @@ function analysisResponse(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const CSRF = "c".repeat(64);
+
 // Each test loads a fresh module instance after stubbing the environment.
 async function loadApi() {
   return import("@/lib/api");
@@ -79,6 +81,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   window.sessionStorage.clear();
   document.cookie = "souly_workspace_id=; Path=/; Max-Age=0";
+  // The middleware issues this double-submit cookie on every page load.
+  document.cookie = `souly_csrf=${CSRF}; Path=/`;
 });
 
 describe("api transport", () => {
@@ -106,6 +110,18 @@ describe("api transport", () => {
     expect(fetchMock.mock.calls[0][1].headers["X-Workspace-Id"]).toBe(
       "b0000000-0000-4000-8000-000000000002",
     );
+  });
+
+  it("sends one stable guest bootstrap key for concurrent first-page requests", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { datasets: [] }));
+    const { api } = await loadApi();
+
+    await Promise.all([api.listDatasets(), api.listDatasets()]);
+
+    const first = fetchMock.mock.calls[0][1].headers["x-souly-guest-bootstrap"];
+    const second = fetchMock.mock.calls[1][1].headers["x-souly-guest-bootstrap"];
+    expect(first).toEqual(expect.any(String));
+    expect(second).toBe(first);
   });
 
   it("loads the authenticated profile from the auth endpoint", async () => {
@@ -180,6 +196,58 @@ describe("api error handling", () => {
     fetchMock.mockResolvedValue({ ok: true, status: 204, text: () => Promise.resolve("") });
     await expect(api.deleteDataset("ds-1")).resolves.toBeUndefined();
   });
+
+  it("clears a stale workspace selection and retries once without it", async () => {
+    document.cookie =
+      "souly_workspace_id=b0000000-0000-4000-8000-0000000000ff; Path=/";
+    const { api } = await loadApi();
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(403, {
+          error: {
+            code: "WORKSPACE_ACCESS_DENIED",
+            message: "You do not have access to that workspace.",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { datasets: [] }));
+
+    await expect(api.listDatasets()).resolves.toEqual([]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].headers["X-Workspace-Id"]).toBe(
+      "b0000000-0000-4000-8000-0000000000ff",
+    );
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty("X-Workspace-Id");
+    expect(document.cookie).not.toContain("b0000000-0000-4000-8000-0000000000ff");
+  });
+
+  it("does not retry a workspace denial when no workspace was selected", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(
+      jsonResponse(403, {
+        error: {
+          code: "WORKSPACE_ACCESS_DENIED",
+          message: "You do not have access to that workspace.",
+        },
+      }),
+    );
+
+    const err = await api.listDatasets().catch((e) => e);
+
+    expect(err.code).toBe("WORKSPACE_ACCESS_DENIED");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a malformed dataset list instead of returning undefined", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [] }));
+
+    const err = await api.listDatasets().catch((e) => e);
+
+    expect(err.code).toBe("INVALID_RESPONSE");
+    expect(err.friendlyMessage).toMatch(/unexpected response/i);
+  });
 });
 
 describe("analysis session cache", () => {
@@ -204,6 +272,29 @@ describe("analysis session cache", () => {
     expect(analysis.status).toBe("completed");
     expect(analysis.result?.rows[0].total).toBe("5");
     expect(getCachedAnalysis("an-1")?.dataset_id).toBe("ds-1");
+  });
+
+  it("maps the evidence dataset name onto the cached analysis", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        200,
+        analysisResponse({
+          evidence: {
+            source: "dataset",
+            dataset_id: "ds-1",
+            dataset_name: "Sales",
+            analysis_id: "an-1",
+            validated_sql: true,
+            executed: true,
+          },
+        }),
+      ),
+    );
+
+    const analysis = await api.getAnalysis("an-1");
+
+    expect(analysis.dataset_name).toBe("Sales");
   });
 
   it("propagates ANALYSIS_NOT_FOUND from the backend", async () => {
@@ -267,6 +358,34 @@ describe("analysis session cache", () => {
   });
 });
 
+describe("csrf protection", () => {
+  it("sends the double-submit token on mutations but not on reads", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(jsonResponse(200, { id: "ds-1", name: "Q1" }));
+    await api.renameDataset("ds-1", "Q1");
+    expect(fetchMock.mock.calls[0][1].headers["x-csrf-token"]).toBe(CSRF);
+
+    fetchMock.mockResolvedValue(jsonResponse(200, { datasets: [] }));
+    await api.listDatasets();
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty("x-csrf-token");
+  });
+
+  it("asks the server for a token before the first mutation when none exists", async () => {
+    document.cookie = "souly_csrf=; Path=/; Max-Age=0";
+    const { api } = await loadApi();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/auth/csrf") {
+        document.cookie = `souly_csrf=${"d".repeat(64)}; Path=/`;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(200, { id: "ds-1", name: "Q1" });
+    });
+    await api.renameDataset("ds-1", "Q1");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/auth/csrf");
+    expect(fetchMock.mock.calls[1][1].headers["x-csrf-token"]).toBe("d".repeat(64));
+  });
+});
+
 describe("request shapes", () => {
   it("POST /analysis/query sends the backend's exact contract", async () => {
     const { api } = await loadApi();
@@ -276,6 +395,39 @@ describe("request shapes", () => {
     expect(init.method).toBe("POST");
     expect(init.headers["Content-Type"]).toBe("application/json");
     expect(JSON.parse(init.body)).toEqual({ dataset_id: "ds-9", question: "How many?" });
+  });
+
+  it("renameDataset PATCHes only the display name", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(jsonResponse(200, { id: "ds-1", name: "Q1 Revenue" }));
+    await api.renameDataset("ds-1", "Q1 Revenue");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/backend/datasets/ds-1");
+    expect(init.method).toBe("PATCH");
+    expect(init.headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(init.body)).toEqual({ name: "Q1 Revenue" });
+  });
+
+  it("detectAnomalies posts the selected metric and time column", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, { anomalies: [], limitations: [] }),
+    );
+    await api.detectAnomalies("ds-1", {
+      metric: "revenue",
+      time_column: "month",
+      granularity: "month",
+      method: "iqr",
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/backend/datasets/ds-1/anomalies");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({
+      metric: "revenue",
+      time_column: "month",
+      granularity: "month",
+      method: "iqr",
+    });
   });
 
   it("uploadDataset sends multipart form-data with the file field", async () => {
@@ -289,6 +441,59 @@ describe("request shapes", () => {
     expect(init.body.get("file")).toBe(file);
   });
 
+  it("uploadDataset can stage the file for background processing", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(jsonResponse(201, { id: "ds-new", status: "processing" }));
+    const file = new File(["a,b\n1,2\n"], "data.csv", { type: "text/csv" });
+    await api.uploadDataset(file, true);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/backend/datasets/upload?background=true");
+  });
+
+  it("validateDatasetSchema posts every column and the conversion strategy", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(jsonResponse(200, { can_save: true }));
+    const columns = [
+      {
+        id: "c-1",
+        name: "amount",
+        final_type: "decimal" as const,
+        nullable: true,
+        is_primary_key: false,
+        is_unique: false,
+        excluded: false,
+      },
+    ];
+    await api.validateDatasetSchema("ds-1", columns, "null");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/backend/datasets/ds-1/schema/validate");
+    expect(JSON.parse(init.body)).toEqual({ columns, invalid_value_strategy: "null" });
+  });
+
+  it("saveDatasetSchema sends the optimistic version", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(jsonResponse(200, { schema_version: 2 }));
+    const columns = [
+      {
+        id: "c-1",
+        name: "amount",
+        final_type: "decimal" as const,
+        nullable: true,
+        is_primary_key: false,
+        is_unique: true,
+        excluded: false,
+      },
+    ];
+    await api.saveDatasetSchema("ds-1", columns, "reject", 1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/backend/datasets/ds-1/schema");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body)).toEqual({
+      columns,
+      invalid_value_strategy: "reject",
+      expected_version: 1,
+    });
+  });
+
   it("postConversationMessage posts content and caches the returned analysis", async () => {
     const { api, getCachedAnalysis } = await loadApi();
     fetchMock.mockImplementationOnce(() => turnResponse(7));
@@ -299,5 +504,38 @@ describe("request shapes", () => {
     expect(JSON.parse(init.body)).toEqual({ content: "hello" });
     expect(turn.analysis?.analysis_id).toBe("an-turn-7");
     expect(getCachedAnalysis("an-turn-7")?.dataset_id).toBe("ds-1");
+  });
+});
+
+describe("guest session handling", () => {
+  it("does not report a guest expiry as a failed sign-in", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(
+      jsonResponse(401, {
+        error: { code: "GUEST_SESSION_EXPIRED", message: "Your guest session ended." },
+      }),
+    );
+    const expired = vi.fn();
+    window.addEventListener("souly:session-expired", expired);
+
+    const error = await api.getGuestSession().catch((caught) => caught);
+
+    window.removeEventListener("souly:session-expired", expired);
+    expect(error?.code).toBe("GUEST_SESSION_EXPIRED");
+    expect(expired).not.toHaveBeenCalled();
+  });
+
+  it("still reports an unreadable sign-in session", async () => {
+    const { api } = await loadApi();
+    fetchMock.mockResolvedValue(
+      jsonResponse(401, { error: { code: "UNAUTHORIZED", message: "Sign in again." } }),
+    );
+    const expired = vi.fn();
+    window.addEventListener("souly:session-expired", expired);
+
+    await api.listDatasets().catch(() => null);
+
+    window.removeEventListener("souly:session-expired", expired);
+    expect(expired).toHaveBeenCalledTimes(1);
   });
 });

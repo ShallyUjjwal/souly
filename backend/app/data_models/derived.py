@@ -283,7 +283,7 @@ class DerivedDatasetService:
                         table_name=dataset.table_name,
                         source_column=name,
                         output_name=output,
-                        detected_type=meta.detected_type,
+                        detected_type=meta.effective_type,
                     )
                 )
         return output_columns

@@ -7,9 +7,9 @@ values always come from the referenced Analysis records at render time; block
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 
 # Forward declarations (appear later in this module). ReportAIActionEntry and
@@ -22,10 +22,28 @@ AIActionRequest = None  # type: ignore[name-defined]
 BlockType = Literal[
     "title", "text", "kpi", "chart", "table", "insight", "possible_driver", "analysis", "divider"
 ]
+AnalysisBlockType = Literal["kpi", "chart", "table", "insight", "possible_driver", "analysis"]
+
+
+def _strip_required(value: str) -> str:
+    """Names and titles are trimmed; one that is only whitespace is rejected
+    here (422) instead of reaching the database's not-blank check (500)."""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("must contain at least one non-space character")
+    return stripped
+
+
+RequiredName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_strip_required)]
+
+# Optimistic concurrency token: the `updated_at` the client last saw. When
+# present and the row has changed since, the edit is refused with 409
+# REPORT_EDIT_CONFLICT instead of silently overwriting newer data.
+ExpectedUpdatedAt = Annotated[datetime | None, Field(default=None)]
 
 
 class ReportCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
+    name: RequiredName
     description: str | None = Field(default=None, max_length=2000)
     # Exactly one source: a dataset OR a data model (a derived dataset is a
     # dataset, flagged by lineage -- see service).
@@ -36,9 +54,10 @@ class ReportCreate(BaseModel):
 class ReportUpdate(BaseModel):
     """PATCH semantics: absent fields stay unchanged."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    name: RequiredName | None = None
     description: str | None = Field(default=None, max_length=2000)
     status: Literal["draft", "final"] | None = None
+    expected_updated_at: ExpectedUpdatedAt = None
 
 
 class ReportSummary(BaseModel):
@@ -156,13 +175,14 @@ class ReportDetail(BaseModel):
 
 
 class ReportSectionCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=255)
+    title: RequiredName
     description: str | None = Field(default=None, max_length=2000)
 
 
 class ReportSectionUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=255)
+    title: RequiredName | None = None
     description: str | None = Field(default=None, max_length=2000)
+    expected_updated_at: ExpectedUpdatedAt = None
 
 
 class ReportSectionReorder(BaseModel):
@@ -186,10 +206,13 @@ class ReportBlockCreate(BaseModel):
 class ReportBlockUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    # For text blocks, keys left out of `content` (variant, provenance) keep
+    # their stored values, so editing the words never changes the block's role.
     content: dict[str, Any] | None = None
     width: int | None = Field(default=None, ge=1, le=2)
     configuration: dict[str, Any] | None = None
     section_id: uuid.UUID | None = None
+    expected_updated_at: ExpectedUpdatedAt = None
 
 
 class ReportBlockReorder(BaseModel):
@@ -210,6 +233,33 @@ class AddAnalysisRequest(BaseModel):
 class AddAnalysisResponse(BaseModel):
     block: ReportBlockRendered
     section_id: uuid.UUID | None = None
+    # True when the report already held this analysis as this block type: the
+    # existing block is returned and nothing new is created (HTTP 200).
+    already_present: bool = False
+
+
+class ApplyStructureSection(BaseModel):
+    title: RequiredName
+    description: str | None = Field(default=None, max_length=2000)
+    analysis_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+
+
+class ApplyStructureRequest(BaseModel):
+    """A reviewed structure (usually an accepted AI proposal) applied in ONE
+    transaction: every section and analysis block is created, or none is."""
+
+    sections: list[ApplyStructureSection] = Field(min_length=1, max_length=12)
+    block_type: AnalysisBlockType = "analysis"
+
+
+class ApplyStructureResponse(BaseModel):
+    report: "ReportDetail"
+    created_sections: int
+    added_analyses: int
+    # Analyses left out because the report already shows them as this block
+    # type. (An id listed twice in the request is placed once, where it first
+    # appears, and is not reported here.)
+    skipped_analysis_ids: list[uuid.UUID] = []
 
 
 class RemoveAnalysisResponse(BaseModel):
@@ -251,7 +301,7 @@ class GenerateConclusionResponse(BaseModel):
 
 class ReportFromDashboardRequest(BaseModel):
     dashboard_id: uuid.UUID
-    name: str = Field(min_length=1, max_length=255)
+    name: RequiredName
     description: str | None = Field(default=None, max_length=2000)
 
 
@@ -297,7 +347,7 @@ class StructureProposal(BaseModel):
 
 
 class ProposeStructureRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
+    name: RequiredName
 
 
 class ProposeStructureResponse(BaseModel):

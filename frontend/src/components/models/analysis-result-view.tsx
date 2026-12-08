@@ -48,7 +48,10 @@ export function AnalysisResultView({ analysis }: { analysis: AnalysisResponse })
         result={analysis.result}
       />
       {insights.length > 0 ? <InsightList insights={insights} /> : null}
-      <EvidencePanel analysis={analysis} />
+      <EvidencePanel
+        analysis={analysis}
+        datasetName={analysis.evidence?.dataset_name ?? undefined}
+      />
     </div>
   );
 }

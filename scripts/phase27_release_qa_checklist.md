@@ -1,5 +1,9 @@
 # Souly AI — Phase 27 Release QA Checklist
 
+> Historical Phase 27 record. Counts and statuses below were accurate at that
+> time; current release evidence is in `docs/project-status/PROJECT_COMPLETION_STATUS.md` and the
+> exact launch steps are in `docs/deployment/RELEASE_CHECKLIST.md`.
+
 This checklist records the evaluation of the verified Souly codebase against the
 Phase 27 goals (real-user testing, AI evaluation, release validation). It is a
 record of *what was tested* and *what it showed*; it is not a product roadmap.

@@ -37,6 +37,7 @@ from app.reports.distribution_service import (
     ReportRefreshService,
     ReportScheduleService,
     ReportSharingService,
+    content_disposition,
     schedule_to_read,
 )
 from app.storage.files import FileStorage, get_file_storage
@@ -98,7 +99,7 @@ def download_export(
     return Response(
         content=data,
         media_type=EXPORT_MEDIA_TYPES.get(record.format, "application/octet-stream"),
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 

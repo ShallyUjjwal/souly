@@ -13,6 +13,20 @@ an answer is traceable to an executed query.
 Question → Analysis → Visualization → Evidence → Insight
 ```
 
+Product, architecture, AI, security, testing, release and case-study
+documentation lives in [`docs/`](docs/README.md); the launch steps are in
+[`docs/deployment/RELEASE_CHECKLIST.md`](docs/deployment/RELEASE_CHECKLIST.md).
+
+### Project documents
+
+| Document | Location |
+|---|---|
+| Product Requirements Document (current) | [`docs/product/PRD/Souly_PRD.md`](docs/product/PRD/Souly_PRD.md) |
+| Earlier PRD (v1, 2026-11) | [`docs/product/PRD/Souly_PRD_v1_2026-11.md`](docs/product/PRD/Souly_PRD_v1_2026-11.md) |
+| Product presentation (PowerPoint) | [`docs/product/presentations/Souly_Presentation.pptx`](docs/product/presentations/Souly_Presentation.pptx) |
+| Release readiness report | [`docs/product/reports/RELEASE_READINESS_REPORT.md`](docs/product/reports/RELEASE_READINESS_REPORT.md) |
+| Render staging deployment | [`docs/RENDER_DEPLOYMENT.md`](docs/RENDER_DEPLOYMENT.md) (Blueprint: [`render.yaml`](render.yaml)) |
+
 ## Architecture
 
 ```
@@ -28,7 +42,7 @@ souly/
 │   │   ├── conversations/  follow-up turns + bounded context
 │   │   └── middleware.py   request IDs + access logs
 │   ├── alembic/            16 chained migrations
-│   └── tests/              557 tests (real Postgres; AI always faked)
+│   └── tests/              694 tests (real Postgres; AI always faked)
 ├── frontend/         Next.js 15 + React 19 + Tailwind v4 + Recharts 3
 │   └── src/
 │       ├── lib/api.ts      the ONLY module that talks to the backend
@@ -58,7 +72,10 @@ Nothing downstream ever trusts the AI without re-checking it.
 
 ```bash
 # from the repository root
-POSTGRES_PASSWORD=choose-one SOULY_API_KEY=$(openssl rand -hex 32) docker compose up --build
+cp .env.example .env             # replace database, signing-secret and API-key placeholders
+# edit .env: at minimum POSTGRES_PASSWORD, SOULY_API_KEY and AUTH_JWT_SECRET;
+# add an AI provider key if you want live analysis.
+docker compose up --build
 # frontend  http://localhost:3000   backend  http://localhost:8000/docs
 ```
 
@@ -127,9 +144,8 @@ npm run dev -- --port 3000     # keep port 3000 unless CORS_ORIGINS is extended
 
 The browser calls `/api/backend/*` on the Next.js server; only that server
 reads `SOULY_API_KEY` / `SOULY_BACKEND_URL`. Never put server secrets in
-`NEXT_PUBLIC_*` variables. The only public `NEXT_PUBLIC_*` values in Phase 4
-are the Supabase project URL and its **publishable anon key** (the anon key is
-not a server secret; it is protected by Supabase policies).
+`NEXT_PUBLIC_*` variables. Souly needs no `NEXT_PUBLIC_*` values at all: the
+browser never talks to an identity provider and never holds a token.
 
 ## Design system and themes (Phase 5)
 
@@ -149,26 +165,47 @@ one year and shared by every route.
 
 ## Authentication and workspace isolation (Phase 4)
 
-Souly uses **Supabase Auth** rather than a home-built password system. It fits
-the existing PostgreSQL stack, supports email/password, email confirmation and
-recovery out of the box, issues verifiable JWTs for FastAPI, and has an
-`@supabase/ssr` cookie adapter for Next.js. Clerk was not chosen because its
-free tier is smaller and its organization model would duplicate workspaces;
-Auth0 is capable but heavier to configure for this portfolio application.
+Souly authenticates users itself, with FastAPI and PostgreSQL. There is no
+external identity provider. (Phase 4 originally used Supabase Auth; it was
+removed in favor of this system. Migration `0016` still mentions it because
+applied migrations are never rewritten.)
+
+- **Passwords** are hashed with Argon2id (`argon2-cffi`). Minimum 12 characters.
+- **Access tokens** are HS256 JWTs signed with `AUTH_JWT_SECRET`, valid for
+  15 minutes. Verification pins the algorithm and requires `exp`, `iat`, `sub`,
+  `sid`, `iss=souly`, `aud=souly-api` and `typ=access`; every request also
+  checks that the session (`sid`) is still active.
+- **Refresh tokens** are opaque random values stored only as SHA-256 hashes,
+  valid for 30 days and rotated on every use. Presenting a used refresh token
+  revokes the whole session family (reuse detection).
+- **Endpoints** (`/auth/*`): `register`, `login`, `refresh`, `logout`, `me`,
+  `forgot-password`, `reset-password`, `verify-email`, `resend-verification`.
+  They are rate limited per client and per email, and their errors never say
+  whether an email exists.
+- **Email confirmation** is optional (`AUTH_REQUIRE_EMAIL_VERIFICATION=true`,
+  requires an email provider). Reset and confirmation links are single-use or
+  bound to the current address.
 
 ### Request flow
 
-1. The browser signs in with Supabase and stores the session in secure cookies
-   through `@supabase/ssr`.
-2. Next.js middleware refreshes the session and redirects unauthenticated page
-   requests to `/login?next=...`.
-3. The browser calls only `/api/backend/*`. The BFF reads the Supabase session,
-   adds `Authorization: Bearer <access token>` and `X-Workspace-Id`, and adds
-   the server-only `SOULY_API_KEY`. Any browser-supplied Authorization or API
-   key is discarded.
-4. FastAPI verifies the JWT signature through the project JWKS, checks
-   `exp`/`iss`/`aud`, then resolves the application user and workspace. It never
-   accepts a user id from the client.
+1. The browser posts credentials to the Next.js server (`/api/auth/login`),
+   which calls FastAPI and stores the returned tokens in HttpOnly cookies
+   (`souly_access`, `souly_refresh`; SameSite=Lax; Secure in production). The
+   response body never contains a token, and nothing is put in localStorage.
+2. Next.js middleware redirects page requests without a session cookie to
+   `/login?next=...` (only same-site relative `next` paths are honored).
+3. The browser calls only `/api/backend/*`. The BFF reads the Souly session
+   cookies, refreshes the access token when it is missing or about to expire
+   (concurrent requests share one rotation), adds
+   `Authorization: Bearer <access token>`, `X-Workspace-Id` and the server-only
+   `SOULY_API_KEY`. Any browser-supplied Authorization or API key is discarded.
+   A rejected refresh clears the cookies and returns 401; it never downgrades
+   a signed-in browser to a guest.
+4. Every state-changing request to `/api/auth/*` and `/api/backend/*` must be
+   same-origin and carry the double-submit CSRF token (`souly_csrf` cookie
+   echoed in the `x-csrf-token` header).
+5. FastAPI verifies the token as above, then resolves the application user and
+   workspace. It never accepts a user id from the client.
 5. The router-level authorization dependency checks every resource id in the
    path. Cross-workspace resources return `404` (not `403`) to avoid confirming
    that an id exists. Viewer reads; editor mutations; admin member management;
@@ -192,38 +229,41 @@ deleted.
 Public share links remain token-only and unauthenticated by design: the share
 token is the credential and the payload is sanitized.
 
-### Supabase setup (required for sign-in)
+### Auth setup
 
-1. Create a Supabase project. Under **Authentication → Providers**, enable
-   **Email**. Keep email confirmation enabled (or deliberately disable it for a
-   private development project).
-2. Under **Authentication → URL Configuration**, set the Site URL to
-   `http://localhost:3000` and add redirect URLs:
-   `http://localhost:3000/auth/callback` and your production
-   `https://your-domain/auth/callback`.
-3. Put the project URL in backend `SUPABASE_URL` and frontend
-   `NEXT_PUBLIC_SUPABASE_URL`. Put the anon/publishable key in frontend
-   `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Do **not** put a service-role key in the
-   frontend or commit it.
-4. Set `SOULY_BOOTSTRAP_OWNER_EMAIL` to the email you will use **before** the
-   first migration if existing data should belong to you. For a fresh database:
-   `alembic upgrade head`. The first sign-in with that email claims the legacy
-   owner row (`auth_subject` is bound once; later email matching is disabled).
-5. If migration 0016 already ran with the default
-   `legacy-owner@souly.local` (as it did in this local workspace), change the
-   legacy row before creating your Supabase account:
-   ```sql
-   UPDATE users
-   SET email = 'you@example.com', display_name = 'Your Name'
-   WHERE id = 'b0000000-0000-4000-8000-000000000001';
-   ```
-   Then register with that same email. If you already registered a different
-   account, the legacy workspace remains under the unclaimed owner; reassign it
-   intentionally rather than assuming the app will merge accounts.
-6. Restart the backend and frontend after changing environment values. For
-   Docker, public Supabase values are build args (Next.js inlines
-   `NEXT_PUBLIC_*` at build time); `SOULY_API_KEY` and `SOULY_BACKEND_URL` stay
-   runtime-only.
+1. Set `AUTH_JWT_SECRET` in the backend environment (at least 32 random
+   characters; required in production). In development an empty value means a
+   random per-process secret, so sign-ins end when the backend restarts.
+2. Run `alembic upgrade head` (migrations `0024_custom_auth` and
+   `0025_email_verification` add the password, session, refresh-token and
+   reset-token storage; they are additive).
+3. Optional: configure `EMAIL_PROVIDER` (`smtp` or `logging`) so "Forgot
+   password" and email confirmation can send links. `PUBLIC_BASE_URL` must be
+   the frontend origin; links point at `/reset-password` and `/verify-email`.
+4. Restart the backend and frontend after changing environment values.
+
+### Accounts created before Souly passwords
+
+Users created under the earlier Supabase setup keep their ids, workspaces,
+memberships and data, but have no Souly password yet, so they cannot sign in
+until they set one. Souly never invents passwords or recreates these accounts.
+Two ways to activate one:
+
+- **With email configured:** the user chooses "Forgot password" on the sign-in
+  page and follows the link.
+- **Without email:** an operator issues a single-use link from the backend
+  directory and passes it to the user privately:
+  ```bash
+  python -m app.auth_admin status                      # counts only
+  python -m app.auth_admin issue-activation-link --email you@example.com
+  ```
+  The link expires after `AUTH_PASSWORD_RESET_MINUTES` and is printed to the
+  terminal only, never logged.
+
+Registering a new account with an existing user's email is refused, so a
+legacy account is never duplicated. If migration 0016 ran with the default
+`legacy-owner@souly.local`, change that row's email to a real address first
+(the operator link needs a mailbox the user controls).
 
 Registration creates a personal workspace. A workspace selector in the user
 menu changes the active workspace; membership is checked by the backend on
@@ -239,14 +279,14 @@ cd backend && .venv/Scripts/python.exe -m pytest -q
 cd frontend && npm run lint && npm run test && npm run build
 ```
 
-557 backend tests cover ingestion, profiling, dataset management, SQL
+694 backend tests cover ingestion, profiling, dataset management, SQL
 generation/validation/execution, result processing, planning, visualization,
 insights, conversations, agent, dashboards, data models, reports, AI report
 actions, AI Analyst investigations, identity/workspace isolation, security
 boundaries, and a full-journey E2E.
 No test ever calls a live AI API — the LLM is always a scripted fake.
 
-155 frontend tests (Vitest + Testing Library) cover the API client (same-origin
+174 frontend tests (Vitest + Testing Library) cover the API client (same-origin
 proxy, error-envelope mapping, session cache, request shapes, workspace header),
 BFF credential forwarding, safe post-login redirects, auth error copy, dataset
 states, chart rendering, analysis states, the clarification UI, conversation
@@ -254,39 +294,57 @@ behavior, report building/AI assistance, and the AI Analyst workspace.
 
 ## Deployment
 
+### Local production-stack verification
+
+The production images and complete Compose stack were built and exercised
+locally on 2026-11-13: all three services healthy, migrations at
+`0016_identity_workspaces`, proxy upload, live Groq-backed analysis, two-turn
+conversation, PDF report export, restart/persistence, PostgreSQL backup/restore,
+and cross-origin/upload rejection. This was a loopback-only stack with
+`AUTH_REQUIRED=false`; it is **not** a public production deployment. Souly's
+own auth is covered by backend and frontend tests; a live browser run of
+sign-in on the production stack, TLS/domain and two-account isolation have not
+been done yet. Details: `docs/deployment/DEPLOYMENT.md`.
+
 ### Production deployment steps
 
 1. **Create PostgreSQL** — managed instance or the compose `db` service. Create
    the database (e.g. `souly`).
-2. **Create the Supabase project and redirect URLs** as described above.
+2. **Generate secrets** — `SOULY_API_KEY` and `AUTH_JWT_SECRET` (32+ random
+   characters each), and configure an email provider if users should reset
+   passwords themselves.
 3. **Set backend environment** — `DATABASE_URL`, `SOULY_API_KEY`,
-   `SUPABASE_URL`, `AUTH_REQUIRED=true`, and `SOULY_BOOTSTRAP_OWNER_EMAIL`.
+   `AUTH_JWT_SECRET`, `AUTH_REQUIRED=true`, `PUBLIC_BASE_URL`, and
+   `SOULY_BOOTSTRAP_OWNER_EMAIL`.
 4. **Run migrations** — `alembic upgrade head` (the Docker image does this on
    start). Never edits/deletes existing data; migrations are additive.
 5. **Start the backend** — `docker compose up backend` or
    `uvicorn app.main:app --host 0.0.0.0 --port 8000` behind your proxy.
 6. **Verify `/health`** (and `/health/db` returns `{"database": "connected"}`).
 7. **Configure the frontend** — `SOULY_BACKEND_URL` and `SOULY_API_KEY` at
-   runtime; `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` at
-   build time (Docker Compose passes them as build args). These are read by the
-   Next.js proxy/server and the backend key never enters the browser bundle.
+   runtime (and `SOULY_GUEST_ACCESS` if guests are enabled). These are read by
+   the Next.js server only; nothing is inlined at build time and the backend
+   key never enters the browser bundle. Serve it over HTTPS: session cookies
+   are `Secure` in production.
 8. **Start/deploy the frontend** — `docker compose up frontend`, Vercel, or
    `node .next/standalone/server.js`.
-9. **Test registration, email confirmation, sign-in, workspace switching and
-   sign-out** before inviting real users.
+9. **Test registration, sign-in, password reset, workspace switching and
+   sign-out** before inviting real users, and activate any pre-existing
+   accounts as described in "Accounts created before Souly passwords".
 10. **Test a real upload** (CSV → Ready → profile → preview).
 11. **Test a real analysis** (requires a configured AI provider).
 
 ### Production configuration
 
 - `ENVIRONMENT=production` makes startup fail closed unless `SOULY_API_KEY`
-  is at least 32 characters, `SUPABASE_URL` (or `SUPABASE_JWKS_URL`) is set,
-  `AUTH_REQUIRED=true`, and `CORS_ORIGINS` is an explicit, non-wildcard list.
+  is at least 32 characters, `AUTH_JWT_SECRET` is at least 32 characters,
+  `AUTH_REQUIRED=true`, auth rate limiting is on, and `CORS_ORIGINS` is an
+  explicit, non-wildcard list.
 - Give the frontend the same key as `SOULY_API_KEY` in its **server**
   environment (never `NEXT_PUBLIC_*`). Terminate TLS at your proxy; HTTPS is
   assumed for anything public.
-- Only the Supabase project URL and anon key may be public. Never expose the
-  service-role key, the backend API key, or a database URL in browser code.
+- Nothing is public. Never expose `AUTH_JWT_SECRET`, the backend API key, or a
+  database URL in browser code.
 - Rate limiting is enabled automatically in production. The in-process limiter
   is per worker; use a shared limiter (Redis/API gateway) when running multiple
   workers.
@@ -300,6 +358,7 @@ behavior, report building/AI assistance, and the AI Analyst workspace.
 | GET | `/datasets`, `/datasets/{id}` | List (metadata) / detail (+columns) |
 | GET | `/datasets/{id}/profile` | Full profile (stats, quality, roles) |
 | GET | `/datasets/{id}/preview` | Paginated rows (`limit` 1–100) |
+| POST | `/datasets/{id}/anomalies` | Deterministic robust-z/IQR deviations over one metric and date column |
 | DELETE | `/datasets/{id}` | Dataset + physical table + dependents |
 | POST | `/analysis/query` | Full verified analysis in one call |
 | POST/GET | `/conversations` | Create / list conversations |
@@ -324,7 +383,7 @@ behavior, report building/AI assistance, and the AI Analyst workspace.
 Auth: when `SOULY_API_KEY` is set, every endpoint above except `/health*` and
 the public `/shared/reports/{token}` route requires `X-API-Key: <key>`. With
 `AUTH_REQUIRED=true` (the production default), business endpoints also require
-`Authorization: Bearer <Supabase access token>` and authorize the selected
+`Authorization: Bearer <Souly access token>` and authorize the selected
 workspace. All errors use one envelope:
 `{"error": {"code": "...", "message": "..."}}` — no stack traces, ever.
 
@@ -346,7 +405,7 @@ workspace. All errors use one envelope:
   log correlation; 422 details never echo input values. Secrets are read from
   the environment and never logged (access logs record method/path/status/duration only).
 - **Two-layer auth**: a constant-time `SOULY_API_KEY` server-to-server gate
-  when configured, plus a verified Supabase bearer identity whenever
+  when configured, plus a verified Souly bearer identity whenever
   `AUTH_REQUIRED=true`. The API key alone never authorizes a workspace.
 - **Workspace authorization is deny-by-default**: the central router dependency
   checks every path resource id (dataset, model, analysis, report, dashboard,
@@ -355,15 +414,53 @@ workspace. All errors use one envelope:
   are enforced server-side. Frontend visibility is never the control.
 - **Frontend** ships no server secrets: the browser only calls the same-origin
   Next.js proxy, which injects `SOULY_API_KEY` server-side and forwards the
-  verified Supabase session. It renders no raw HTML
+  Souly session. It renders no raw HTML
   (`dangerouslySetInnerHTML` is never used), keeps no sensitive data in
-  localStorage, and displays validated SQL as text only. Supabase session
-  tokens live in HTTP cookies managed by `@supabase/ssr`, not browser storage.
+  localStorage, and displays validated SQL as text only. Session tokens live
+  only in HttpOnly cookies that page script cannot read; mutations need the
+  double-submit CSRF token.
 - **Abuse limits**: `MAX_REQUEST_BYTES` rejects oversized requests before
   parsing, uploads are read with a hard byte cap, and production runs an
   in-process per-IP rate limiter. Dataset values sent to an LLM are truncated
   and PII-like samples (email/phone/card/SSN) plus sensitive columns are
   redacted.
+
+## Verified-result export and data-quality score
+
+`GET /analysis/{id}/export?format=csv|xlsx` downloads the **persisted** result
+of a completed, workspace-authorized analysis. It never re-runs SQL, never
+regenerates a number, and is a pure read of the same `result` payload the UI
+renders. Both formats neutralize spreadsheet formula injection: any string
+starting with `=`, `+`, `-`, `@`, tab or carriage return is written as text.
+Non-completed analyses return `409 ANALYSIS_NOT_EXPORTABLE`.
+
+Dataset profiles also carry a documented heuristic quality score (0–100):
+
+```text
+penalty = min(30, missing_cell_share * 0.30)
+        + min(50, duplicate_row_share * 0.50)
+        + min(15, constant_column_share * 0.15)
+        + min(15, high_null_column_share * 0.15)
+        + min(15, mixed_type_column_share * 0.15)
+score   = round(100 - penalty, 1)
+```
+
+Bands are `good` (≥80), `fair` (≥60) and `poor` (below 60). This is a summary
+of measured data defects, **not** a business-correctness or compliance
+guarantee; existing stored profiles without the optional fields remain valid.
+
+## Standalone anomaly detection
+
+`POST /datasets/{id}/anomalies` detects statistical deviations in one numeric
+metric over a date column. It aggregates the metric by day, week or month
+through the same read-only SQL executor used by analysis, then applies either a
+robust modified z-score (median/MAD) or IQR bounds. At least four periods are
+required. Each result includes the baseline, observed value, deviation,
+percentage, direction, score, period and an explanation.
+
+It never calls an LLM, never modifies the source table and does not claim
+causation or a confirmed business problem. The dataset workspace exposes this
+as the **Anomalies** tab.
 
 ## AI provider configuration
 
@@ -392,9 +489,11 @@ Gemini-generated SQL still passes the SQLGlot validator and read-only executor.
 | Symptom | Fix |
 |---|---|
 | Frontend can't reach the backend (NETWORK_ERROR) | Backend not running, wrong `SOULY_BACKEND_URL`, or frontend origin not in `CORS_ORIGINS` |
-| "Your session is no longer valid" / repeated login redirects | Check the Supabase URL/anon key, redirect URLs, and that backend `SUPABASE_URL` points at the same project; then restart both servers |
-| "Authentication is not configured" | Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` and rebuild the frontend (they are inlined at build time) |
-| Legacy datasets belong to the wrong account | Update the legacy owner email before first sign-up, or intentionally reassign the workspace; see Phase 4 setup above |
+| Signed out after every backend restart | `AUTH_JWT_SECRET` is empty, so development uses a random per-process secret; set a fixed value |
+| "Your session is no longer valid" / repeated login redirects | The refresh token was revoked or reused (another tab signed out, or a password reset); sign in again. Over plain HTTP on a non-localhost host, set `SOULY_COOKIE_SECURE=false` |
+| "Your security token expired" (`CSRF_TOKEN_INVALID`) | Reload the page; the CSRF cookie is reissued on the next page load |
+| An existing user can't sign in | Their account predates Souly passwords; activate it via "Forgot password" or `python -m app.auth_admin issue-activation-link` |
+| Legacy datasets belong to the wrong account | Update the legacy owner email before activating it, or intentionally reassign the workspace |
 | `503 AI_NOT_CONFIGURED` | Set `AI_API_KEY`/`AI_BASE_URL`/`AI_MODEL` (external prerequisite) |
 | `npm run build` while `next dev` is running corrupts `.next` | Restart the dev server after any production build |
 | Tests fail with DB errors | Ensure PostgreSQL is up and `DATABASE_URL` points at a database you control; `souly_test` is created automatically |
@@ -652,9 +751,12 @@ SOULY_SCHEDULER_INTERVAL_SECONDS=60
 ### Cleanup strategy
 
 Export binaries are content-addressed by export id and retained until
-`EXPORT_RETENTION_DAYS` (0 = forever). `cleanup_expired_exports()` removes
-expired files best-effort; it must only be scheduled when no active
-share/download references the export (checked via `report_deliveries.export_id`).
+`EXPORT_RETENTION_DAYS` (0 = forever). When set, an in-process loop runs
+`app.reports.retention.purge_expired_exports()`, which removes only completed
+exports older than the window whose file is also old, never one referenced by
+a `report_deliveries` row, and never the newest export of a report. A removed
+file's history row stays, and downloading it answers 410 with "generate a new
+export".
 
 ## AI-assisted data modeling (Phase 23)
 

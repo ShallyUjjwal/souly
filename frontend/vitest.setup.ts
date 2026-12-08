@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { afterEach } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
 // globals are disabled, so Testing Library's automatic cleanup doesn't register.
@@ -30,3 +30,25 @@ if (typeof window !== "undefined" && !window.ResizeObserver) {
   }
   window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 }
+
+// Shared next/navigation stub for suites that render a page without declaring
+// their own mock (e.g. the analysis page). `vi.hoisted` values cannot be
+// exported, so this stays module-local; a stable router instance is returned
+// so assertions see the same mock object the component received.
+const navigation = vi.hoisted(() => ({
+  params: { id: "an-1" },
+  router: { push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), back: vi.fn() },
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => navigation.router,
+  useParams: () => navigation.params,
+  usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+beforeEach(() => {
+  navigation.router.push.mockClear();
+  navigation.router.replace.mockClear();
+  navigation.router.prefetch.mockClear();
+});

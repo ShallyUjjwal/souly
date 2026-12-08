@@ -7,7 +7,7 @@ import { ChevronDown, LogOut, Settings } from "lucide-react";
 
 import { api } from "@/lib/api";
 import { clearWorkspaceId, setWorkspaceId } from "@/lib/workspace";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { authClient } from "@/lib/auth-client";
 import type { MeResponse } from "@/lib/types";
 import { buttonVariants } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
@@ -58,9 +58,10 @@ export function UserMenu() {
   async function handleLogout() {
     setBusy(true);
     try {
-      await getSupabaseBrowserClient().auth.signOut();
+      // Revokes the session family server-side and clears the HttpOnly cookies.
+      await authClient.logout();
     } catch {
-      // A local session may already be gone; still clear the workspace choice.
+      // A session may already be gone; still clear the workspace choice.
     }
     clearWorkspaceId();
     setBusy(false);

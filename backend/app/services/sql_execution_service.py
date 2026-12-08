@@ -26,6 +26,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.config import get_settings
 from app.database import engine
+from app.guest.fence import acquire_for_connection
 from app.models import Dataset
 from app.schemas.analysis_result import AnalysisResult, ExecutionMetadata
 from app.services.result_processing_service import ResultProcessingService
@@ -39,12 +40,14 @@ _QUERY_CANCELED_SQLSTATE = "57014"
 
 
 class SQLExecutionService:
-    def execute(self, dataset: Dataset, sql: str) -> tuple[AnalysisResult, ExecutionMetadata]:
+    def execute(
+        self, dataset: Dataset, sql: str, *, guest_session_id=None
+    ) -> tuple[AnalysisResult, ExecutionMetadata]:
         # Never trust that the caller already validated this SQL -- re-validate
         # independently, so there is no public path from "some SQL string" to
         # "executed" that skips validation, regardless of caller behavior.
         validation = SQLValidationService(dataset.table_name).validate(sql)
-        return self._execute_validated(dataset, sql, validation)
+        return self._execute_validated(dataset, sql, validation, guest_session_id=guest_session_id)
 
     def execute_multi_table(
         self,
@@ -53,6 +56,7 @@ class SQLExecutionService:
         *,
         allowed_tables: list[TablePolicy],
         allowed_joins: list[tuple[str, str, str, str]],
+        guest_session_id=None,
     ) -> tuple[AnalysisResult, ExecutionMetadata]:
         """Multi-table execution path (Phase 20): re-validates against the
         model's verified table set + accepted-relationship join conditions,
@@ -62,9 +66,13 @@ class SQLExecutionService:
         validation = SQLValidationService(
             anchor_dataset.table_name, allowed_tables=allowed_tables, allowed_joins=allowed_joins
         ).validate(sql)
-        return self._execute_validated(anchor_dataset, sql, validation)
+        return self._execute_validated(
+            anchor_dataset, sql, validation, guest_session_id=guest_session_id
+        )
 
-    def _execute_validated(self, dataset: Dataset, sql: str, validation) -> tuple[AnalysisResult, ExecutionMetadata]:
+    def _execute_validated(
+        self, dataset: Dataset, sql: str, validation, *, guest_session_id=None
+    ) -> tuple[AnalysisResult, ExecutionMetadata]:
         if not validation.valid:
             raise SoulyError(
                 code="QUERY_EXECUTION_BLOCKED",
@@ -80,9 +88,22 @@ class SQLExecutionService:
             with engine.connect() as connection:
                 with connection.begin():
                     connection.execute(text("SET TRANSACTION READ ONLY"))
+                    # Pin unqualified identifiers to the application schema.
+                    # Validation separately rejects explicit non-public schemas;
+                    # this prevents a permissive database search_path from
+                    # resolving a generated table name to another schema.
+                    connection.execute(text("SET LOCAL search_path TO public"))
                     # `timeout_ms` is our own validated int config, never request
                     # input -- SET does not support bind parameters in PostgreSQL.
                     connection.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+                    # Guest-owned tables are read on this separate connection, so
+                    # the request session's fence does not cover them. Re-acquire
+                    # the shared advisory fence here, inside this read-only
+                    # transaction, before any table SQL.
+                    if guest_session_id is not None:
+                        acquire_for_connection(
+                            connection, guest_session_id, statement_timeout_ms=timeout_ms
+                        )
                     cursor_result = connection.execute(text(validation.normalized_sql))
                     column_names = list(cursor_result.keys())
                     raw_rows = cursor_result.fetchmany(settings.max_query_rows + 1)

@@ -16,6 +16,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/reports/report-components";
 
 type SortKey = "recent" | "name" | "blocks";
 
@@ -43,6 +44,7 @@ export default function ReportsPage() {
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = React.useState<ReportSummary | null>(null);
 
   React.useEffect(() => {
     let alive = true;
@@ -129,6 +131,7 @@ export default function ReportsPage() {
 
   async function handleDelete(report: ReportSummary) {
     if (deletingId) return;
+    setConfirmDelete(null);
     setDeletingId(report.id);
     try {
       await api.deleteReport(report.id);
@@ -286,7 +289,7 @@ export default function ReportsPage() {
                   <button
                     type="button"
                     aria-label={`Delete report ${report.name}`}
-                    onClick={() => void handleDelete(report)}
+                    onClick={() => setConfirmDelete(report)}
                     disabled={deletingId === report.id}
                     className="rounded p-1.5 text-subtle-foreground opacity-0 transition-opacity hover:bg-surface-muted hover:text-destructive focus-visible:opacity-100 disabled:opacity-50 group-hover:opacity-100"
                   >
@@ -302,6 +305,21 @@ export default function ReportsPage() {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="Delete report?"
+        message={
+          <>
+            &ldquo;{confirmDelete?.name}&rdquo; and its sections, text and layout will be permanently
+            deleted. Datasets and analyses are not deleted.
+          </>
+        }
+        confirmLabel="Delete report"
+        busy={deletingId !== null}
+        onConfirm={() => confirmDelete && void handleDelete(confirmDelete)}
+        onCancel={() => setConfirmDelete(null)}
+      />
 
       <Modal
         open={createOpen}

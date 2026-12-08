@@ -396,7 +396,7 @@ class ModelSuggestionService:
             .filter_by(dataset_id=dataset_id, column_name=column)
             .one_or_none()
         )
-        if col is None or col.detected_type not in ("date", "datetime"):
+        if col is None or col.effective_type not in ("date", "datetime"):
             raise ValidationFailedError(
                 code="SUGGESTION_INVALID",
                 message="A date-field suggestion must reference a real date/datetime column.",

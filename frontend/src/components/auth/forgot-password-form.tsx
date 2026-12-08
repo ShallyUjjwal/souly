@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 
 import { authErrorMessage } from "@/lib/auth";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -19,13 +19,7 @@ export function ForgotPasswordForm() {
     setError(null);
     setLoading(true);
     try {
-      const { error: authError } = await getSupabaseBrowserClient().auth.resetPasswordForEmail(
-        email.trim(),
-        {
-          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/reset-password")}`,
-        },
-      );
-      if (authError) throw authError;
+      await authClient.forgotPassword(email);
       setSent(true);
     } catch (err) {
       setError(authErrorMessage(err));
@@ -42,7 +36,7 @@ export function ForgotPasswordForm() {
         </div>
         <p>
           If an account exists for <strong className="font-medium text-foreground">{email}</strong>,
-          a recovery link is on its way.
+          a recovery link is on its way. It works once and expires soon.
         </p>
         <Link href="/login" className="inline-block font-medium text-accent hover:underline">
           Back to sign in

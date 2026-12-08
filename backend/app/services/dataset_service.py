@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.guest.fence import acquire as acquire_guest_fence
 from app.models import Dashboard, DashboardItem, DataColumn, Dataset, Report, ReportBlock, ReportSection
 from app.utils.errors import NotFoundError, SoulyError
 from app.utils.sql_identifiers import quote_identifier
@@ -22,9 +23,22 @@ class DatasetService:
 
     # ------------------------------------------------------------------ read
 
-    def list_datasets(self, workspace_id: uuid.UUID | None = None) -> list[Dataset]:
+    def list_datasets(
+        self,
+        *,
+        workspace_id: uuid.UUID | None = None,
+        guest_session_id: uuid.UUID | None = None,
+    ) -> list[Dataset]:
+        """List datasets for exactly one owner kind.
+
+        A guest session must never fall through to the unfiltered branch: that
+        branch exists only for the AUTH_REQUIRED=false test mode, and treating
+        it as "no filter" is how a listing endpoint leaks other sessions' rows.
+        """
         query = self.db.query(Dataset)
-        if workspace_id is not None:
+        if guest_session_id is not None:
+            query = query.filter(Dataset.guest_session_id == guest_session_id)
+        elif workspace_id is not None:
             query = query.filter(Dataset.workspace_id == workspace_id)
         return query.order_by(Dataset.created_at.desc()).all()
 
@@ -37,9 +51,9 @@ class DatasetService:
     def ordered_columns(self, dataset: Dataset) -> list[DataColumn]:
         """DataColumn rows in the dataset table's actual physical column order.
 
-        DataColumn has no explicit ordinal field, and a plain ORM query has no
-        guaranteed row order -- so column order is read from PostgreSQL's own
-        catalog (scoped to exactly this dataset's table) rather than guessed.
+        A plain ORM query has no guaranteed row order, and excluded columns no
+        longer exist in the table, so order is read from PostgreSQL's catalog
+        (scoped to exactly this dataset's physical table).
         """
         order = self._physical_column_order(dataset.table_name)
         by_name = {c.column_name: c for c in self.db.query(DataColumn).filter_by(dataset_id=dataset.id).all()}
@@ -47,26 +61,96 @@ class DatasetService:
 
     # --------------------------------------------------------------- preview
 
-    def preview(self, dataset: Dataset, limit: int, offset: int) -> tuple[list[str], list[list[Any]]]:
+    def preview(
+        self,
+        dataset: Dataset,
+        limit: int,
+        offset: int,
+        *,
+        search: str | None = None,
+        sort_by: str | None = None,
+        sort_dir: str = "asc",
+    ) -> tuple[list[str], list[list[Any]], int]:
         self.require_ready(dataset, action="previewed")
+        if dataset.guest_session_id is not None:
+            acquire_guest_fence(self.db, dataset.guest_session_id, exclusive=False)
 
         column_names = self._physical_column_order(dataset.table_name)
         if not column_names:
-            return [], []
+            return [], [], 0
+
+        if sort_by and sort_by not in column_names:
+            raise SoulyError(
+                code="INVALID_SORT_COLUMN",
+                message="The requested sort column is not part of this dataset.",
+                status_code=422,
+            )
+        if sort_dir not in {"asc", "desc"}:
+            raise SoulyError(
+                code="INVALID_SORT_DIRECTION",
+                message="Sort direction must be asc or desc.",
+                status_code=422,
+            )
 
         cols_sql = ", ".join(quote_identifier(c) for c in column_names)
-        sql = text(
-            f"SELECT {cols_sql} FROM {quote_identifier(dataset.table_name)} "
-            f"ORDER BY _row_id LIMIT :limit OFFSET :offset"
+        where = ""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if search and search.strip():
+            # Search compares the text representation of every visible column.
+            # Names come from the physical catalog, values stay parameters.
+            where = " WHERE " + " OR ".join(
+                f"CAST({quote_identifier(c)} AS TEXT) ILIKE :search" for c in column_names
+            )
+            params["search"] = f"%{search.strip()}%"
+
+        table = quote_identifier(dataset.table_name)
+        total = self.db.execute(
+            text(f"SELECT COUNT(*) FROM {table}{where}"),
+            {k: v for k, v in params.items() if k == "search"},
+        ).scalar_one()
+        order = (
+            f"{quote_identifier(sort_by)} {sort_dir.upper()}, _row_id ASC"
+            if sort_by
+            else "_row_id ASC"
         )
-        result = self.db.execute(sql, {"limit": limit, "offset": offset})
+        sql = text(
+            f"SELECT {cols_sql} FROM {table}{where} ORDER BY {order} LIMIT :limit OFFSET :offset"
+        )
+        result = self.db.execute(sql, params)
         rows = [list(row) for row in result.fetchall()]
-        return column_names, rows
+        return column_names, rows, int(total)
+
+    # ---------------------------------------------------------------- rename
+
+    def rename_dataset(self, dataset: Dataset, name: str) -> Dataset:
+        """Update only the display name.
+
+        The physical table name is system-generated and deliberately immutable:
+        analyses, previews and lineage all resolve through dataset_id, so a
+        rename can never break a stored reference or an executed query.
+        """
+        try:
+            dataset.name = name.strip()
+            self.db.commit()
+            self.db.refresh(dataset)
+            return dataset
+        except Exception as exc:
+            self.db.rollback()
+            raise SoulyError(
+                code="DATASET_UPDATE_FAILED",
+                message="The dataset name could not be updated.",
+                status_code=500,
+            ) from exc
 
     # ---------------------------------------------------------------- delete
 
     def delete_dataset(self, dataset: Dataset) -> None:
         table_name = dataset.table_name
+        raw_table_name = dataset.raw_table_name
+        if dataset.guest_session_id is not None:
+            # Destroying a relation is exclusive: it must not race another
+            # guest operation or the purge.
+            acquire_guest_fence(self.db, dataset.guest_session_id, exclusive=True)
         try:
             # DataColumn/Analysis/Conversation(->ConversationMessage)/DatasetProfile
             # all cascade via ON DELETE CASCADE -- no need to delete them explicitly.
@@ -93,6 +177,8 @@ class DatasetService:
             self.db.delete(dataset)
             self.db.flush()
             self.db.execute(text(f"DROP TABLE IF EXISTS {quote_identifier(table_name)}"))
+            if raw_table_name and raw_table_name != table_name:
+                self.db.execute(text(f"DROP TABLE IF EXISTS {quote_identifier(raw_table_name)}"))
             self.db.commit()
         except Exception as exc:
             self.db.rollback()

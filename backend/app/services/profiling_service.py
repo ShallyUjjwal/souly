@@ -31,6 +31,9 @@ from app.utils.sql_identifiers import quote_identifier as _qi
 _NUMERIC_TYPES = ("integer", "float")
 _DATE_TYPES = ("date", "datetime")
 _ID_NAME_RE = re.compile(r"^(id|.*_id|.*_key|.*_uuid|.*_guid|uuid|guid)$")
+_MEASURE_NAME_RE = re.compile(
+    r"(revenue|sales|amount|cost|price|qty|quantity|profit|margin|total|count|score|rate|value|spend|balance|salary|income)"
+)
 
 # Thresholds below are documented, deterministic heuristics -- not ML, not AI.
 _ID_UNIQUE_PCT_THRESHOLD = 95.0
@@ -45,6 +48,58 @@ def _looks_like_identifier_name(column_name: str) -> bool:
     return bool(_ID_NAME_RE.match(column_name))
 
 
+_ROLE_OVERRIDE_TO_PROFILE: dict[str, ColumnRole] = {
+    "identifier": "likely_identifier",
+    "dimension": "likely_dimension",
+    "measure": "likely_measure",
+    "time": "date",
+    "attribute": "text",
+}
+# Semantic types whose default role is applied when the user overrides the
+# semantic type without choosing a role explicitly.
+_SEMANTIC_OVERRIDE_ROLE: dict[str, str] = {
+    "id": "identifier", "name": "attribute", "email": "attribute", "phone": "attribute",
+    "address": "attribute", "date": "time", "datetime": "time", "boolean": "dimension",
+    "category": "dimension", "currency": "measure", "percentage": "measure",
+    "numeric_measure": "measure", "text": "attribute", "geographic": "dimension", "url": "attribute",
+}
+_SEMANTIC_PROMOTION_MIN_CONFIDENCE = 0.8
+
+
+def profile_role_for(column: DataColumn, row_count: int) -> ColumnRole:
+    """The analytical role every downstream consumer uses.
+
+    Precedence: the user's role override, then the role implied by the user's
+    semantic override, then the deterministic heuristic -- with one evidence-
+    gated promotion: a column the heuristic calls categorical/text but whose
+    VALUES were classified as a category or geographic field with high
+    confidence becomes a dimension (small datasets otherwise demote real
+    grouping columns, e.g. `product` with 3 of 5 values distinct).
+    """
+    override = column.role_override or _SEMANTIC_OVERRIDE_ROLE.get(column.semantic_override or "")
+    # An override saved for an earlier storage type is ignored rather than
+    # letting the planner sum text or bucket a non-date column.
+    if override == "measure" and column.effective_type not in _NUMERIC_TYPES:
+        override = None
+    if override == "time" and column.effective_type not in _DATE_TYPES:
+        override = None
+    if override in _ROLE_OVERRIDE_TO_PROFILE:
+        mapped = _ROLE_OVERRIDE_TO_PROFILE[override]
+        if mapped == "likely_dimension" and column.effective_type == "boolean":
+            return "boolean"
+        return mapped
+
+    role = _detect_role(column, row_count)
+    if (
+        role in ("categorical", "text")
+        and column.semantic_type in ("category", "geographic")
+        and (column.semantic_confidence or 0) >= _SEMANTIC_PROMOTION_MIN_CONFIDENCE
+        and column.semantic_source in ("rules", "rules+ai")
+    ):
+        return "likely_dimension"
+    return role
+
+
 def _detect_role(column: DataColumn, row_count: int) -> ColumnRole:
     # Identifier detection is name-based only. Cardinality alone can't distinguish an
     # ID column from a naturally high-cardinality measure (e.g. "revenue" is often
@@ -53,13 +108,25 @@ def _detect_role(column: DataColumn, row_count: int) -> ColumnRole:
     unique_pct = (column.unique_count / row_count * 100) if row_count else 0.0
     name_like_id = _looks_like_identifier_name(column.column_name)
 
-    if column.detected_type in _DATE_TYPES:
+    if column.effective_type in _DATE_TYPES:
         return "date"
-    if column.detected_type == "boolean":
+    if column.effective_type == "boolean":
         return "boolean"
 
-    if column.detected_type in _NUMERIC_TYPES:
-        return "likely_identifier" if name_like_id else "likely_measure"
+    if column.effective_type in _NUMERIC_TYPES:
+        measure_like = bool(_MEASURE_NAME_RE.search(column.column_name.lower()))
+        if name_like_id and not measure_like:
+            return "likely_identifier"
+        # Numeric is not a synonym for measure. A highly unique integer with a
+        # code-like name is treated as an identifier, not automatically summed.
+        if (
+            column.effective_type == "integer"
+            and not measure_like
+            and unique_pct >= 99.5
+            and re.search(r"(^|_)(code|number|no|num|sku)($|_)", column.column_name.lower())
+        ):
+            return "likely_identifier"
+        return "likely_measure"
 
     # string
     if name_like_id:
@@ -102,8 +169,8 @@ class ProfilingService:
     def generate_profile(self, dataset: Dataset) -> DatasetProfileData:
         columns = (
             self.db.query(DataColumn)
-            .filter_by(dataset_id=dataset.id)
-            .order_by(DataColumn.column_name)
+            .filter_by(dataset_id=dataset.id, is_excluded=False)
+            .order_by(DataColumn.ordinal.asc().nullslast(), DataColumn.column_name)
             .all()
         )
         row_count = dataset.row_count
@@ -112,7 +179,7 @@ class ProfilingService:
         column_profiles: list[ColumnProfile] = []
 
         for column in columns:
-            role = _detect_role(column, row_count)
+            role = profile_role_for(column, row_count)
             roles[column.column_name] = role
             column_profiles.append(self._profile_column(dataset.table_name, column, row_count, role))
 
@@ -139,18 +206,19 @@ class ProfilingService:
         unique_pct = round((column.unique_count / row_count * 100), 2) if row_count else 0.0
 
         numeric_stats = categorical_stats = date_stats = boolean_stats = None
-        if column.detected_type in _NUMERIC_TYPES:
+        effective_type = column.effective_type
+        if effective_type in _NUMERIC_TYPES:
             numeric_stats = self._numeric_statistics(table_name, column.column_name)
-        elif column.detected_type == "string":
+        elif effective_type == "string":
             categorical_stats = self._categorical_statistics(table_name, column.column_name, non_null_count)
-        elif column.detected_type in _DATE_TYPES:
+        elif effective_type in _DATE_TYPES:
             date_stats = self._date_statistics(table_name, column.column_name)
-        elif column.detected_type == "boolean":
+        elif effective_type == "boolean":
             boolean_stats = self._boolean_statistics(table_name, column.column_name)
 
         return ColumnProfile(
             name=column.column_name,
-            type=column.detected_type,
+            type=effective_type,
             role=role,
             row_count=row_count,
             non_null_count=non_null_count,
@@ -159,6 +227,8 @@ class ProfilingService:
             unique_count=column.unique_count,
             unique_percentage=unique_pct,
             sample_values=column.sample_values or [],
+            semantic_type=column.semantic_override or column.semantic_type,
+            semantic_confidence=None if column.semantic_override else column.semantic_confidence,
             numeric_statistics=numeric_stats,
             categorical_statistics=categorical_stats,
             date_statistics=date_stats,
@@ -286,6 +356,21 @@ class ProfilingService:
     # ------------------------------------------------------------- quality/summary
 
     def _quality(self, columns: list[DataColumn], row_count: int, duplicate_rows: int) -> DataQualityProfile:
+        """Measured quality flags plus a documented composite score.
+
+        Formula (all shares are percentages, clamped to 0..100 total penalty):
+
+            missing_penalty   = min(30, missing_cell_share * 0.30)
+            duplicate_penalty = min(50, duplicate_row_share * 0.50)
+            constant_penalty  = min(15, constant_column_share * 0.15)
+            high_null_penalty = min(15, high_null_column_share * 0.15)
+            mixed_penalty     = min(15, mixed_type_column_share * 0.15)
+            score             = round(100 - sum(penalties), 1)
+
+        Bands: >= 80 good, >= 60 fair, otherwise poor. The score is a heuristic
+        summary of observable defects and must not be read as a business
+        correctness or compliance guarantee.
+        """
         missing_values = sum(c.null_count for c in columns)
         duplicate_pct = round((duplicate_rows / row_count * 100), 2) if row_count else 0.0
 
@@ -298,7 +383,7 @@ class ProfilingService:
         high_cardinality_columns = [
             c.column_name
             for c in columns
-            if c.detected_type == "string"
+            if c.effective_type == "string"
             and row_count >= _MIN_ROWS_FOR_CARDINALITY_HEURISTICS
             and not _looks_like_identifier_name(c.column_name)
             and _DIMENSION_MAX_UNIQUE_PCT < (c.unique_count / row_count * 100) < _ID_UNIQUE_PCT_THRESHOLD
@@ -311,10 +396,27 @@ class ProfilingService:
         suspected_mixed_type_columns = [
             c.column_name
             for c in columns
-            if c.detected_type in (*_NUMERIC_TYPES, "boolean", *_DATE_TYPES)
+            if c.effective_type in (*_NUMERIC_TYPES, "boolean", *_DATE_TYPES)
             and row_count
             and lo <= (c.null_count / row_count * 100) < hi
         ]
+
+        column_count = len(columns)
+        total_cells = row_count * column_count
+        missing_pct = (missing_values / total_cells * 100) if total_cells else 0.0
+
+        def _share(items: list[str]) -> float:
+            return (len(items) / column_count * 100) if column_count else 0.0
+
+        penalty = (
+            min(30.0, missing_pct * 0.30)
+            + min(50.0, duplicate_pct * 0.50)
+            + min(15.0, _share(constant_columns) * 0.15)
+            + min(15.0, _share(high_null_columns) * 0.15)
+            + min(15.0, _share(suspected_mixed_type_columns) * 0.15)
+        )
+        quality_score = round(max(0.0, 100.0 - penalty), 1)
+        quality_band = "good" if quality_score >= 80 else "fair" if quality_score >= 60 else "poor"
 
         return DataQualityProfile(
             missing_values=missing_values,
@@ -324,6 +426,8 @@ class ProfilingService:
             high_null_columns=high_null_columns,
             high_cardinality_columns=high_cardinality_columns,
             suspected_mixed_type_columns=suspected_mixed_type_columns,
+            quality_score=quality_score,
+            quality_band=quality_band,
         )
 
     def _summary(
@@ -336,10 +440,10 @@ class ProfilingService:
         return DatasetProfileSummary(
             rows=dataset.row_count,
             columns=dataset.column_count,
-            numeric_columns=sum(1 for c in columns if c.detected_type in _NUMERIC_TYPES),
-            categorical_columns=sum(1 for c in columns if c.detected_type == "string"),
-            date_columns=sum(1 for c in columns if c.detected_type in _DATE_TYPES),
-            boolean_columns=sum(1 for c in columns if c.detected_type == "boolean"),
+            numeric_columns=sum(1 for c in columns if c.effective_type in _NUMERIC_TYPES),
+            categorical_columns=sum(1 for c in columns if c.effective_type == "string"),
+            date_columns=sum(1 for c in columns if c.effective_type in _DATE_TYPES),
+            boolean_columns=sum(1 for c in columns if c.effective_type == "boolean"),
             missing_value_count=quality.missing_values,
             duplicate_row_count=quality.duplicate_rows,
             likely_measures=[c.column_name for c in columns if roles[c.column_name] == "likely_measure"],

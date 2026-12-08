@@ -29,6 +29,21 @@ request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 
 logger = logging.getLogger("souly.access")
 
+# Capability tokens must never reach access or error logs. Share links put the
+# token in the path, so logging the raw path would defeat their secrecy.
+_SENSITIVE_PATH_PREFIXES = (
+    "/shared/reports/",
+    "/reports/shared/",
+    "/api/backend/shared/reports/",
+)
+
+
+def redact_path_for_log(path: str) -> str:
+    for prefix in _SENSITIVE_PATH_PREFIXES:
+        if path.startswith(prefix):
+            return f"{prefix}[redacted]"
+    return path
+
 # Safe request-ID vocabulary; longer IDs are truncated, anything else replaced.
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -76,7 +91,7 @@ class RequestContextMiddleware:
                 '%s "%s %s" %s %.1fms',
                 client[0] if client else "-",
                 scope.get("method", "-"),
-                scope.get("path", "-"),
+                redact_path_for_log(scope.get("path", "-")),
                 status_holder["status"],
                 duration_ms,
             )

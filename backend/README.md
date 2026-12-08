@@ -160,8 +160,13 @@ Implemented so far:
 | POST | `/conversations/{id}/messages` | One conversational turn: follow-up analysis through the SAME verified pipeline, with bounded context and deterministic reference resolution |
 | POST | `/conversations/{id}/investigations` | A bounded agentic investigation of a complex question (multi-step, every step through the full pipeline) |
 
-Planned: `GET /analysis/{id}`, `POST /conversations`, `GET /conversations/{id}`,
-`POST /conversations/{id}/messages`, and (a later phase) actual SQL execution.
+Also implemented: `GET /analysis/{id}`, `GET /analyses`, analysis CSV/XLSX
+export, dataset rename/delete, anomaly detection, conversations (including
+follow-up messages), dashboards, data models, investigations, reports,
+distribution/sharing and the public shared-report route. SQL execution is
+implemented through the AST validator and read-only executor — it is not
+“planned.” The authoritative endpoint inventory is the generated
+`/openapi.json` (88 paths at this revision).
 
 ## 10. AI provider configuration
 

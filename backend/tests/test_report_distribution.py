@@ -280,6 +280,229 @@ def test_share_rotation_invalidates_previous_token(api, dataset_with_analyses):
     assert api.get(f"/shared/reports/{second['url'].rsplit('/', 1)[-1]}").status_code == 200
 
 
+def test_pdf_kpi_does_not_use_a_dimension_for_grouped_results():
+    from app.reports.rendering.pdf_renderer import ReportPdfRenderer
+
+    card = ReportPdfRenderer()._kpi_card(
+        {
+            "block_type": "kpi",
+            "title": "Revenue by region",
+            "analysis": {
+                "question": "Revenue by region?",
+                "result": {
+                    "columns": [
+                        {"name": "region", "type": "string"},
+                        {"name": "revenue", "type": "numeric"},
+                    ],
+                    "rows": [
+                        {"region": "North", "revenue": "100"},
+                        {"region": "South", "revenue": "200"},
+                    ],
+                },
+            },
+        }
+    )
+    text = card.getPlainText()
+    assert "—" in text
+    assert "North" not in text
+    assert "VALUE" in text.upper()
+
+
+def test_pdf_renders_executive_summary_once_before_analytical_blocks():
+    from app.reports.rendering.pdf_renderer import ReportPdfRenderer
+
+    payload = {
+        "name": "Summary Layout",
+        "description": "Checks summary placement.",
+        "source_label": "sales.csv",
+        "sections": [],
+        "blocks": [
+            {
+                "block_type": "text",
+                "section_id": None,
+                "title": "Executive Summary",
+                "content": {"variant": "executive_summary", "body": "Canonical summary body."},
+            },
+            {
+                "block_type": "text",
+                "section_id": None,
+                "title": "Executive Summary",
+                "content": {"variant": "executive_summary", "body": "Legacy duplicate body."},
+            },
+            {
+                "block_type": "title",
+                "section_id": None,
+                "content": {"text": "Revenue Overview"},
+            },
+            {
+                "block_type": "text",
+                "section_id": None,
+                "content": {"body": "Narrative body remains."},
+            },
+            {
+                "block_type": "table",
+                "section_id": None,
+                "analysis_id": "analysis-1",
+                "analysis_available": True,
+                "title": "Revenue Table",
+                "analysis": {
+                    "question": "Revenue by region?",
+                    "result": {
+                        "columns": [
+                            {"name": "region", "type": "string"},
+                            {"name": "revenue", "type": "numeric"},
+                        ],
+                        "rows": [{"region": "North", "revenue": 700}],
+                        "row_count": 1,
+                    },
+                },
+            },
+        ],
+    }
+
+    words = pdf_words(ReportPdfRenderer().render(payload)).lower()
+
+    assert words.count("executivesummary") == 1
+    assert words.count("canonicalsummarybody") == 1
+    assert "legacyduplicatebody" not in words
+    assert words.count("revenueoverview") == 1
+    assert words.count("narrativebodyremains") == 1
+    assert words.count("revenuetable") == 1
+    assert words.index("executivesummary") < words.index("revenueoverview")
+
+
+def _pptx_slide_texts(data: bytes) -> list[str]:
+    from pptx import Presentation
+
+    prs = Presentation(io.BytesIO(data))
+    return [
+        "\n".join(shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False))
+        for slide in prs.slides
+    ]
+
+
+def _pptx_payload(blocks: list[dict]) -> dict:
+    return {
+        "name": "Presentation Layout",
+        "description": "Checks structural block rendering.",
+        "source_label": "sales.csv",
+        "sections": [],
+        "blocks": blocks,
+    }
+
+
+def test_pptx_renders_title_narrative_and_divider_without_fake_analysis():
+    from app.reports.rendering.pptx_renderer import ReportPptxRenderer
+
+    payload = _pptx_payload(
+        [
+            {
+                "block_type": "text",
+                "title": "Executive Summary",
+                "content": {"variant": "executive_summary", "body": "Canonical summary body.\nSecond summary paragraph."},
+            },
+            {"block_type": "title", "content": {"text": "Revenue Overview"}},
+            {"block_type": "text", "title": "Narrative", "content": {"body": "Narrative body remains."}},
+            {"block_type": "divider", "title": "Appendix"},
+            {
+                "block_type": "kpi",
+                "analysis_id": "analysis-1",
+                "analysis_available": True,
+                "title": "Total Revenue",
+                "analysis": {
+                    "question": "What is total revenue?",
+                    "result": {
+                        "columns": [{"name": "revenue", "type": "numeric"}],
+                        "rows": [{"revenue": 700}],
+                        "row_count": 1,
+                    },
+                },
+            },
+        ]
+    )
+
+    texts = _pptx_slide_texts(ReportPptxRenderer().render(payload))
+    joined = "\n".join(texts)
+
+    assert len(texts) == 7  # cover, summary, KPI, title, narrative, divider, closing
+    assert texts[1].count("Canonical summary body.") == 1
+    assert "Second summary paragraph." in texts[1]
+    assert "Legacy" not in joined
+    assert any("Revenue Overview" in text for text in texts)
+    assert any("Narrative body remains." in text for text in texts)
+    assert any("Appendix" in text for text in texts)
+    assert any("REVENUE · ✓ VERIFIED" in text and "700" in text for text in texts)
+    assert joined.count("VERIFIED") == 1
+    assert "This analysis produced no result rows." not in joined
+
+
+@pytest.mark.parametrize(
+    "result, expected, unexpected",
+    [
+        (
+            {
+                "columns": [
+                    {"name": "region", "type": "string"},
+                    {"name": "revenue", "type": "numeric"},
+                ],
+                "rows": [{"region": "North", "revenue": 700}],
+                "row_count": 1,
+            },
+            ("REVENUE · ✓ VERIFIED", "700"),
+            (),
+        ),
+        (
+            {
+                "columns": [
+                    {"name": "region", "type": "string"},
+                    {"name": "revenue", "type": "numeric"},
+                ],
+                "rows": [
+                    {"region": "North", "revenue": 700},
+                    {"region": "South", "revenue": 150},
+                ],
+                "row_count": 2,
+            },
+            ("VALUE · UNSUPPORTED", "—"),
+            ("North", "South", "✓ VERIFIED"),
+        ),
+        (
+            {
+                "columns": [
+                    {"name": "revenue", "type": "numeric"},
+                    {"name": "orders", "type": "integer"},
+                ],
+                "rows": [{"revenue": 700, "orders": 10}],
+                "row_count": 1,
+            },
+            ("VALUE · UNSUPPORTED", "—"),
+            ("700", "10", "✓ VERIFIED"),
+        ),
+    ],
+)
+def test_pptx_kpi_semantics_match_other_renderers(result, expected, unexpected):
+    from app.reports.rendering.pptx_renderer import ReportPptxRenderer
+
+    payload = _pptx_payload(
+        [
+            {
+                "block_type": "kpi",
+                "analysis_id": "analysis-1",
+                "analysis_available": True,
+                "title": "Revenue KPI",
+                "analysis": {"question": "What is revenue?", "result": result},
+            }
+        ]
+    )
+    texts = _pptx_slide_texts(ReportPptxRenderer().render(payload))
+    kpi_text = texts[1]
+
+    for value in expected:
+        assert value in kpi_text
+    for value in unexpected:
+        assert value not in kpi_text
+
+
 def test_public_shared_payload_is_sanitized(api, dataset_with_analyses):
     """The public payload must never leak SQL, ids, or source tables (spec §17/§21)."""
     dataset, (a1, a2) = dataset_with_analyses

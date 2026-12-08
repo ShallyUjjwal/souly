@@ -167,8 +167,8 @@ def resolve_references(
 
     # "there" / "that region" / "in that region": the top row of the previous
     # verified result identifies the entity being discussed.
-    if ("there" in kinds or "that_dimension" in kinds or "those" in kinds) and latest_result:
-        found = _find_dimension_result_value(latest_result)
+    if "there" in kinds or "that_dimension" in kinds or "those" in kinds:
+        found = _find_dimension_result_value(latest_result) if latest_result else None
         if found:
             column, value = found
             context.references.append(
@@ -182,6 +182,18 @@ def resolve_references(
                 )
             )
             context.resolved_filters[column] = value
+        else:
+            # There is no verified dimension value to resolve against. Asking is
+            # the only honest option -- guessing would silently broaden the
+            # follow-up into a different question.
+            context.references.append(
+                ConversationReference(
+                    reference_type="ambiguous",
+                    source_analysis_id=latest.id,
+                    confidence=0.5,
+                    needs_clarification=True,
+                )
+            )
 
     # "show the same thing" / "compare it": carry forward the previous plan's
     # metric/dimension as the follow-up's starting point.

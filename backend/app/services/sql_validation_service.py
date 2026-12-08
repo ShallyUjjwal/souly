@@ -17,6 +17,7 @@ need a C toolchain -- a real concern for a dev machine without one installed).
 """
 
 import logging
+import re
 
 import sqlglot
 from sqlglot import exp
@@ -36,6 +37,12 @@ logger = logging.getLogger(__name__)
 # altered conditions are UNSAFE_JOIN, not a silent cross join.
 _UNSAFE_JOIN = "UNSAFE_JOIN"
 
+# Single-table mode has no relationship allow-list to constrain a join against
+# the dataset table itself, so a second reference in the same FROM/JOIN graph is
+# a self-join or cross join that can multiply rows and inflate every aggregate
+# computed over them.
+_REPEATED_TABLE_REFERENCE = "REPEATED_TABLE_REFERENCE"
+
 DIALECT = "postgres"
 
 # Statement types that read data without ever modifying it. Anything that
@@ -43,10 +50,15 @@ DIALECT = "postgres"
 # approach (rather than block-listing INSERT/UPDATE/DELETE/... by name) means an
 # unrecognized or future statement type is rejected by default, not admitted.
 _READ_ONLY_STATEMENT_TYPES = (exp.Select, exp.Union)
+_MUTATING_NODE_TYPES = (exp.Insert, exp.Update, exp.Delete, exp.Merge)
 
 # Schemas that never belong to a Souly dataset table. Access is rejected even
 # before checking against the expected table name, for a clearer error category.
 _SYSTEM_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
+# Only the application schema is allowed. PostgreSQL resolves unqualified names
+# through search_path; the executor pins search_path to public, and explicit
+# references to any other schema are rejected here.
+_ALLOWED_SCHEMAS = {"public"}
 
 # Explicit, documented block-list of PostgreSQL functions that can reach the
 # filesystem, run administrative/configuration actions, manipulate large objects,
@@ -70,7 +82,47 @@ _DANGEROUS_FUNCTIONS = {
     "pg_cancel_backend", "pg_create_restore_point", "pg_switch_wal", "pg_promote",
     "pg_backup_start", "pg_backup_stop", "pg_start_backup", "pg_stop_backup",
     "pg_execute_server_program", "pg_signal_backend",
+    # sequence/session side effects (read-only transactions do not make these
+    # side-effect free) and denial-of-service helpers
+    "nextval", "setval", "currval", "lastval",
+    "pg_sleep", "pg_sleep_for", "pg_sleep_until",
+    "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock",
+    "pg_try_advisory_xact_lock", "pg_advisory_unlock", "pg_advisory_unlock_all",
+    # Functions that run a SQL *string* or serialize whole relations. The
+    # relation they read never appears in the AST as a table reference, so the
+    # table allow-list cannot see it: `SELECT query_to_xml('SELECT password_hash
+    # FROM users', ...) FROM <dataset>` would otherwise read password hashes,
+    # refresh-token hashes or another workspace's dataset. The *_to_xml family
+    # is also caught by pattern below; listed here so the intent is explicit.
+    "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema",
+    "table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema",
+    "cursor_to_xml", "cursor_to_xmlschema",
+    "schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
+    "database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema",
+    "ts_stat", "ts_rewrite",
+    # Server configuration, object discovery and connection metadata.
+    "current_setting", "current_database", "current_schemas",
+    "inet_server_addr", "inet_server_port", "inet_client_addr", "inet_client_port",
+    "obj_description", "col_description", "shobj_description",
+    "version",
 }
+
+# Whole families that never belong in a dataset analysis: every PostgreSQL
+# administrative/catalog helper (pg_*), large objects (lo_*), remote access
+# (dblink*, http* from the pgsql-http extension), transaction ids (txid_*),
+# privilege probes (has_*_privilege) and catalog lookups (to_reg*).
+_DANGEROUS_FUNCTION_PREFIXES = ("pg_", "lo_", "dblink", "http", "txid_", "has_", "to_reg")
+# Any XML serializer of a query, cursor, table, schema or database.
+_DANGEROUS_FUNCTION_PATTERN = re.compile(r"_to_xml(schema)?$|_and_xmlschema$")
+
+
+def _is_dangerous_function_name(name: str) -> bool:
+    lowered = name.strip().strip('"').lower()
+    return (
+        lowered in _DANGEROUS_FUNCTIONS
+        or lowered.startswith(_DANGEROUS_FUNCTION_PREFIXES)
+        or _DANGEROUS_FUNCTION_PATTERN.search(lowered) is not None
+    )
 
 _REASONS = {
     "EMPTY_QUERY": "The generated SQL is empty.",
@@ -83,6 +135,10 @@ _REASONS = {
     "QUERY_TOO_LARGE": "The requested LIMIT exceeds the maximum allowed row count.",
     "UNSAFE_JOIN": "The generated query contains a JOIN that does not correspond to a verified relationship.",
     "INVALID_COLUMN": "The generated query references a column that does not exist in the queried table(s).",
+    _REPEATED_TABLE_REFERENCE: (
+        "The generated query references the dataset table more than once, which can duplicate "
+        "rows and distort aggregates. Aggregate the table once, or build on a common table expression."
+    ),
 }
 
 
@@ -167,7 +223,9 @@ class SQLValidationService:
             return self._reject("NON_READ_ONLY")
 
         errors: list[str] = []
+        self._check_read_only_semantics(statement, errors)
         referenced_tables = self._check_tables(statement, errors)
+        self._check_repeated_dataset_references(statement, errors)
         self._check_dangerous_functions(statement, errors)
         self._check_result_size(statement, errors)
         if self._multi_table:
@@ -207,6 +265,23 @@ class SQLValidationService:
 
     # ------------------------------------------------------------------ checks
 
+    def _check_read_only_semantics(self, statement: exp.Expression, errors: list[str]) -> None:
+        """Reject SELECT forms that still mutate state or lock rows. The
+        executor's read-only transaction is a second defense, not a substitute
+        for telling the user their query was rejected as unsafe."""
+        for select in statement.find_all(exp.Select):
+            if select.args.get("into") is not None:
+                errors.append("NON_READ_ONLY")
+            if select.args.get("locks"):
+                errors.append("NON_READ_ONLY")
+        # PostgreSQL permits data-modifying CTEs whose top-level node is a
+        # SELECT. The read-only transaction would reject them at execution,
+        # but validation must reject them too rather than relying on that
+        # second line of defense.
+        for node in statement.walk():
+            if isinstance(node, _MUTATING_NODE_TYPES):
+                errors.append("NON_READ_ONLY")
+
     def _check_tables(self, statement: exp.Expression, errors: list[str]) -> list[str]:
         # CTE aliases must never be treated as external tables -- a `WITH monthly
         # AS (...) SELECT * FROM monthly` reference to "monthly" is not a real
@@ -218,9 +293,15 @@ class SQLValidationService:
             if table.name.lower() in cte_names:
                 continue
 
+            if getattr(table, "catalog", None):
+                errors.append("INVALID_TABLE")
+                continue
             schema = table.db
             if schema and schema.lower() in _SYSTEM_SCHEMAS:
                 errors.append("SYSTEM_TABLE_ACCESS")
+                continue
+            if schema and schema.lower() not in _ALLOWED_SCHEMAS:
+                errors.append("INVALID_TABLE")
                 continue
 
             referenced_tables.append(table.name)
@@ -232,6 +313,55 @@ class SQLValidationService:
                 errors.append("INVALID_TABLE")
 
         return list(dict.fromkeys(referenced_tables))
+
+    def _check_repeated_dataset_references(self, statement: exp.Expression, errors: list[str]) -> None:
+        """Single-table mode: the dataset table may appear at most once in any
+        one FROM/JOIN graph.
+
+        A second reference is a self-join or cross join with no
+        relationship-verified condition (that allow-list only exists in
+        multi-table mode), so it silently multiplies rows and inflates every
+        aggregate over them -- e.g. SUM over a 15-way CROSS JOIN of the same
+        table. Derived tables are part of the enclosing FROM graph on purpose:
+        `FROM t a JOIN (SELECT ... FROM t) b` multiplies exactly like
+        `FROM t a JOIN t b`. Expression subqueries (WHERE/HAVING/SELECT list)
+        are not counted: they add no rows to the outer query, so patterns like
+        `WHERE revenue > (SELECT AVG(revenue) FROM t)` stay usable.
+
+        CTE references are never counted, so `WITH m AS (SELECT ... FROM t)
+        SELECT * FROM m` remains valid.
+        """
+        if self._multi_table:
+            # Multi-table mode enforces verified join conditions instead; the
+            # allow-list already rejects every self-join it hasn't proven.
+            return
+        cte_names = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
+        expected_table = self._expected_table.lower()
+        for select in statement.find_all(exp.Select):
+            if self._from_graph_reference_count(select, expected_table, cte_names) > 1:
+                errors.append(_REPEATED_TABLE_REFERENCE)
+                return
+
+    @staticmethod
+    def _from_graph_reference_count(
+        select: exp.Select, expected_table: str, cte_names: set[str]
+    ) -> int:
+        """How many times `expected_table` appears in one SELECT's FROM/JOIN
+        clause, including tables inside derived tables (which are the same row
+        source graph), but not CTE definitions or expression subqueries."""
+        sources: list[exp.Expression] = []
+        from_clause = select.args.get("from")
+        if from_clause is not None:
+            sources.append(from_clause)
+        sources.extend(select.args.get("joins") or [])
+
+        count = 0
+        for source in sources:
+            for table in source.find_all(exp.Table):
+                name = table.name.lower()
+                if name == expected_table and name not in cte_names:
+                    count += 1
+        return count
 
     # ------------------------------------------------------- multi-table checks
 
@@ -315,13 +445,39 @@ class SQLValidationService:
         column_name = node.name
         return (table_ref or None, column_name)
 
+    @staticmethod
+    def _select_aliases(select: exp.Select) -> set[str]:
+        """Output aliases of one SELECT (``SUM(amount) AS total`` -> total)."""
+        return {
+            projection.alias.lower()
+            for projection in select.expressions
+            if isinstance(projection, exp.Alias) and projection.alias
+        }
+
+    @staticmethod
+    def _is_select_alias_reference(column: exp.Column) -> bool:
+        """True for an alias used where PostgreSQL resolves output names.
+
+        ``ORDER BY total`` / ``GROUP BY band`` / ``HAVING total > 1`` are valid
+        SQL even though ``total`` is not a physical column. The same name in
+        WHERE is not (PostgreSQL rejects it), so it must still be checked.
+        """
+        node = column.parent
+        while node is not None and not isinstance(node, exp.Select):
+            if isinstance(node, (exp.Order, exp.Group, exp.Having)):
+                return True
+            node = node.parent
+        return False
+
     def _check_columns(self, statement: exp.Expression, errors: list[str]) -> None:
         """Column-existence check (spec §17) for multi-table queries: every
         qualified column reference must name a real profiling column of the
         referenced table (or its alias). Unqualified references are resolved
         against the query's table set and rejected only when they match NO
         table -- exact binding is the executor's/PG's job, ambiguity is caught
-        by unique-enough aliases in practice."""
+        by unique-enough aliases in practice. Output aliases referenced in
+        ORDER BY / GROUP BY / HAVING are valid SQL and are not physical
+        columns, so they are accepted without weakening source-column checks."""
         for column in statement.find_all(exp.Column):
             column_name = column.name.lower()
             table_ref = (column.table or "").lower()
@@ -335,38 +491,74 @@ class SQLValidationService:
                     errors.append("INVALID_COLUMN")
                     return
             else:
+                select = column.find_ancestor(exp.Select)
+                if (
+                    select is not None
+                    and self._is_select_alias_reference(column)
+                    and column_name in self._select_aliases(select)
+                ):
+                    continue
                 known = [
                     p for p in self._tables
                     if p.columns is None or column_name in p.columns
                 ]
-                if not known:
+                # No matching table -> unknown column. More than one -> the
+                # reference is ambiguous in PostgreSQL (e.g. both tables have
+                # `id`), so reject it here instead of deferring to execution.
+                if len(known) != 1:
                     errors.append("INVALID_COLUMN")
                     return
 
     def _check_dangerous_functions(self, statement: exp.Expression, errors: list[str]) -> None:
-        # Every function in the block-list is PostgreSQL-specific/administrative,
-        # so sqlglot parses all of them as exp.Anonymous (it has no built-in
-        # Func subclass for any of them) -- this covers the whole list without
-        # needing to separately handle sqlglot's named Func subclasses.
-        for func in statement.find_all(exp.Anonymous):
-            if (func.name or "").lower() in _DANGEROUS_FUNCTIONS:
+        # Every function node is inspected -- sqlglot's unknown-function nodes
+        # (exp.Anonymous / anonymous aggregates) by their literal name, and its
+        # named Func subclasses by their SQL name -- wherever it appears:
+        # select list, FROM/LATERAL, WHERE, nested inside another call, quoted
+        # or not.
+        for func in statement.find_all(exp.Func):
+            if _is_dangerous_function_name(self._function_name(func)):
                 errors.append("DANGEROUS_FUNCTION")
+            # `pg_catalog.lower(x)` / `public.f(x)`: a schema-qualified call can
+            # reach functions outside the analysis vocabulary (or a shadowing
+            # one) and is never needed for a dataset query.
+            parent = func.parent
+            if isinstance(parent, exp.Dot) and parent.expression is func:
+                errors.append("DANGEROUS_FUNCTION")
+
+    @staticmethod
+    def _function_name(func: exp.Func) -> str:
+        if type(func).__name__.startswith("Anonymous"):
+            this = func.args.get("this")
+            if isinstance(this, exp.Expression):
+                return this.name or ""
+            return str(this or "")
+        return func.sql_name()
 
     def _check_result_size(self, statement: exp.Expression, errors: list[str]) -> None:
         # We do not inject a LIMIT (that can silently change the meaning of an
         # aggregate query), we only reject a query that explicitly asks for more
         # rows than the configured ceiling. A query with no LIMIT at all is left
-        # to the executor (a later phase) to cap.
-        limit = statement.args.get("limit") if isinstance(statement, exp.Select) else None
-        if limit is None:
-            return
-        value = limit.expression
-        if isinstance(value, exp.Literal) and value.is_number:
-            try:
-                if int(value.this) > get_settings().max_query_rows:
-                    errors.append("QUERY_TOO_LARGE")
-            except (TypeError, ValueError):
-                pass
+        # to the executor to cap.
+        #
+        # Every SELECT (and a set operation's own LIMIT) is checked, not just the
+        # top-level one: `SELECT * FROM (SELECT ... LIMIT 11000) x` would
+        # otherwise sail past the ceiling while still making the database
+        # materialize 11,000 rows. Legitimate smaller subquery limits -- the
+        # usual "latest N per group" pattern -- stay allowed.
+        ceiling = get_settings().max_query_rows
+        candidates = [statement, *statement.find_all(exp.Select)]
+        for node in candidates:
+            limit = node.args.get("limit")
+            if limit is None:
+                continue
+            value = limit.expression
+            if isinstance(value, exp.Literal) and value.is_number:
+                try:
+                    if int(value.this) > ceiling:
+                        errors.append("QUERY_TOO_LARGE")
+                        return
+                except (TypeError, ValueError):
+                    pass
 
     def _reject(self, code: str) -> SQLValidationResult:
         return SQLValidationResult(valid=False, reason=_REASONS[code], validation_errors=[code])

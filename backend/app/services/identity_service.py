@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import AuthContext
@@ -11,6 +12,7 @@ from app.models.identity import User, Workspace, WorkspaceMember
 from app.utils.errors import SoulyError, ValidationFailedError
 
 _DEFAULT_BOOTSTRAP_EMAIL = "legacy-owner@souly.local"
+_ROLE_RANK = {"viewer": 0, "editor": 1, "admin": 2, "owner": 3}
 
 
 def _normalise_email(email: str) -> str:
@@ -23,42 +25,20 @@ def _workspace_slug(name: str) -> str:
     return f"{base}-{uuid.uuid4().hex[:8]}"
 
 
-def get_or_create_user(
-    db: Session,
-    *,
-    subject: str,
-    email: str,
-    display_name: str | None,
-) -> User:
-    """Find the user by provider subject, or claim a matching legacy row.
+def normalise_email(email: str) -> str:
+    return _normalise_email(email)
 
-    The legacy row created by migration 0016 has auth_subject=NULL and is
-    matched by email exactly once. This is what preserves existing data for
-    the bootstrap owner without allowing arbitrary email matching later.
-    """
-    email = _normalise_email(email) or f"{subject}@users.local"
-    user = db.query(User).filter(User.auth_subject == subject).one_or_none()
-    if user is None:
-        user = (
-            db.query(User)
-            .filter(User.auth_subject.is_(None), User.email == email)
-            .one_or_none()
-        )
-    if user is None:
-        user = User(
-            auth_subject=subject,
-            email=email,
-            display_name=display_name,
-        )
-        db.add(user)
-    else:
-        user.auth_subject = subject
-        if display_name:
-            user.display_name = display_name
-        if user.email != email:
-            user.email = email
-    db.flush()
-    return user
+
+def find_user_by_email(db: Session, email: str) -> User | None:
+    """Case-insensitive lookup; existing account IDs and ownership are untouched."""
+    normalised = _normalise_email(email)
+    if not normalised:
+        return None
+    return (
+        db.query(User)
+        .filter(func.lower(User.email) == normalised)
+        .one_or_none()
+    )
 
 
 def ensure_personal_workspace(db: Session, user: User) -> Workspace:
@@ -91,15 +71,22 @@ def ensure_personal_workspace(db: Session, user: User) -> Workspace:
 def resolve_context(
     db: Session,
     *,
-    subject: str,
-    email: str,
-    display_name: str | None,
+    user_id: uuid.UUID,
     workspace_header: str | None,
 ) -> AuthContext:
-    user = get_or_create_user(db, subject=subject, email=email, display_name=display_name)
-    ensure_personal_workspace(db, user)
-    db.commit()
-    db.refresh(user)
+    """Load an already-authenticated application user and their membership.
+
+    Authentication never provisions identity here: registration is the only
+    place that creates a user/workspace, so a token cannot silently create a
+    second account or claim an existing one by email.
+    """
+    user = db.get(User, user_id)
+    if user is None or not user.is_active:
+        raise SoulyError(
+            code="UNAUTHORIZED",
+            message="This account is not available.",
+            status_code=401,
+        )
 
     memberships = (
         db.query(WorkspaceMember)
@@ -205,6 +192,8 @@ def update_member_role(
     workspace_id: uuid.UUID,
     member_user_id: uuid.UUID,
     role: str,
+    *,
+    actor_role: str,
 ) -> WorkspaceMember:
     if role not in ("owner", "admin", "editor", "viewer"):
         raise ValidationFailedError(code="INVALID_ROLE", message="That workspace role is not valid.")
@@ -214,6 +203,26 @@ def update_member_role(
             code="MEMBER_NOT_FOUND",
             message="That user is not a member of this workspace.",
             status_code=404,
+        )
+    if member.role == role:
+        return member
+
+    # Role management is not a flat "admin can do anything" capability.
+    # Only an owner may grant/revoke owner or admin, and only an owner may
+    # modify an existing owner/admin. Without this, an admin could promote
+    # themselves to owner and bypass the final ownership boundary.
+    actor_rank = _ROLE_RANK.get(actor_role, -1)
+    if member.role in ("owner", "admin") and actor_rank < _ROLE_RANK["owner"]:
+        raise SoulyError(
+            code="FORBIDDEN",
+            message="Only a workspace owner can change an owner or admin role.",
+            status_code=403,
+        )
+    if role in ("owner", "admin") and actor_rank < _ROLE_RANK["owner"]:
+        raise SoulyError(
+            code="FORBIDDEN",
+            message="Only a workspace owner can grant owner or admin access.",
+            status_code=403,
         )
     if member.role == "owner" and role != "owner":
         owners = (

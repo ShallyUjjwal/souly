@@ -1,0 +1,12 @@
+flowchart TD
+    V[Validated SQL] --> RV[Executor re-validates]
+    RV --> OK{Still valid?}
+    OK -- no --> STOP[Return validation error; never execute]
+    OK -- yes --> TX[Open dedicated connection and READ ONLY transaction]
+    TX --> SP[Set search_path = public; statement_timeout]
+    SP --> RUN[Execute one SELECT / UNION]
+    RUN --> CAP[Cap rows and serialized result bytes]
+    CAP --> RESULT[Return result and execution metadata]
+    RESULT --> PERSIST[Persist result on Analysis row]
+    RUN -. timeout/error .-> FAIL[execution_failed + controlled error]
+    CAP -. over cap .-> TRUNC[truncated=true / bounded error]

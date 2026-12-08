@@ -9,24 +9,39 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.http_security import BodySizeLimitMiddleware, RateLimitMiddleware, SlidingWindowRateLimiter
 from app.logging_config import configure_logging
-from app.middleware import RequestContextMiddleware, request_id_from
+from app.middleware import RequestContextMiddleware, redact_path_for_log, request_id_from
 from app.dashboards.router import router as dashboards_router
 from app.data_models.router import router as data_models_router
 from app.reports.distribution_router import public_router as report_public_router
 from app.reports.distribution_router import router as report_distribution_router
 from app.reports.router import router as reports_router
-from app.routers import analysis, auth, conversations, datasets, health
+from app.routers import analysis, auth, conversations, datasets, guest, health
 from app.routers import investigations as investigations_router
+from app.reviews.router import library_router as evaluations_router
+from app.reviews.router import router as review_router
 from app.utils.errors import SoulyError
 
 configure_logging()
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+
+def docs_configuration(settings) -> dict[str, str | None]:
+    """Public API docs are a development affordance only.
+
+    Production disables /docs, /redoc and the OpenAPI schema so the public
+    origin never advertises internal routes or payload shapes.
+    """
+    if settings.is_production:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
+
+
 app = FastAPI(
     title="Souly AI",
     description="AI-powered data analyst and decision-support platform.",
     version="0.1.0",
+    **docs_configuration(settings),
 )
 
 app.add_middleware(RequestContextMiddleware)
@@ -43,6 +58,7 @@ if settings.rate_limiting_enabled:
         RateLimitMiddleware,
         limiter=app.state.rate_limiter,
         trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxies=settings.trusted_proxy_ips,
     )
 
 # No cookie/credential auth exists: the browser never sends an API key (the
@@ -65,8 +81,18 @@ app.add_middleware(
 
 @app.exception_handler(SoulyError)
 async def souly_error_handler(request: Request, exc: SoulyError) -> JSONResponse:
-    logger.warning("SoulyError on %s %s: %s (%s)", request.method, request.url.path, exc.message, exc.code)
-    return JSONResponse(status_code=exc.status_code, content=exc.to_response())
+    logger.warning(
+        "SoulyError on %s %s: %s (%s)",
+        request.method,
+        redact_path_for_log(request.url.path),
+        exc.message,
+        exc.code,
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=exc.to_response(),
+        headers=getattr(exc, "headers", None) or None,
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -112,7 +138,11 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    logger.exception(
+        "Unhandled exception on %s %s",
+        request.method,
+        redact_path_for_log(request.url.path),
+    )
     return JSONResponse(
         status_code=500,
         content={
@@ -126,6 +156,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 
 app.include_router(health.router)
+app.include_router(guest.router)
 app.include_router(auth.router)
 app.include_router(auth.workspaces_router)
 app.include_router(datasets.router)
@@ -138,13 +169,28 @@ app.include_router(reports_router)
 app.include_router(report_distribution_router)
 app.include_router(report_public_router)
 app.include_router(investigations_router.router)
+app.include_router(review_router)
+app.include_router(evaluations_router)
+
+
+@app.on_event("shutdown")
+async def shutdown_tracing() -> None:
+    """Flush pending Langfuse observations on shutdown (best-effort).
+
+    When Langfuse is unconfigured this is a no-op; when configured, a slow or
+    unavailable Langfuse can never fail the application's shutdown.
+    """
+    from app.observability import tracing
+
+    tracing.shutdown()
 
 
 @app.on_event("startup")
 async def start_report_scheduler() -> None:
     """Phase 22 scheduled delivery (spec §27/§29): a small in-process loop
-    when SOULY_SCHEDULER_ENABLED=true. No threads when disabled — the app
-    never depends on scheduling infrastructure to run."""
+    when SOULY_SCHEDULER_ENABLED=true (the unprefixed SCHEDULER_ENABLED alias
+    is also accepted). No threads when disabled — the app never depends on
+    scheduling infrastructure to run."""
     if not get_settings().scheduler_enabled:
         logger.info("report_scheduler_disabled")
         return
@@ -170,3 +216,85 @@ async def start_report_scheduler() -> None:
 
     app.state.scheduler_task = asyncio.create_task(_loop())
     logger.info("report_scheduler_started interval_seconds=%d", get_settings().scheduler_interval_seconds)
+
+
+@app.on_event("startup")
+async def start_export_cleanup_loop() -> None:
+    """Retention for generated PDF/PPTX exports (H4).
+
+    Off unless EXPORT_RETENTION_DAYS is set: the default never deletes an
+    export. When enabled, one in-process loop (single-instance design, like the
+    other maintenance tasks) removes files that are past the window and are not
+    referenced by a delivery or the newest export of their report
+    (app/reports/retention.py). A failure is logged and retried next tick.
+    """
+    settings = get_settings()
+    if settings.export_retention_days <= 0:
+        return
+
+    import asyncio
+
+    from app.database import SessionLocal
+    from app.reports.retention import purge_expired_exports
+    from app.storage.files import get_file_storage
+
+    async def _loop() -> None:
+        interval = settings.export_cleanup_interval_seconds
+        while True:
+            try:
+                db = SessionLocal()
+                try:
+                    result = purge_expired_exports(
+                        db, get_file_storage(), settings.export_retention_days
+                    )
+                    if result["deleted"] or result["failed"]:
+                        logger.info("export_cleanup_tick %s", result)
+                finally:
+                    db.close()
+            except Exception:
+                logger.exception("export_cleanup_tick_failed")
+            await asyncio.sleep(interval)
+
+    app.state.export_cleanup_task = asyncio.create_task(_loop())
+    logger.info(
+        "export_cleanup_started interval_seconds=%d retention_days=%d",
+        settings.export_cleanup_interval_seconds,
+        settings.export_retention_days,
+    )
+
+
+@app.on_event("startup")
+async def start_guest_purge_loop() -> None:
+    """Bounded, retryable guest purge when guest access is enabled.
+
+    Each tick purges at most a small batch, one fenced transaction per session.
+    A failure is audited and retried next tick; nothing here ever scans for
+    relations by name.
+    """
+    if not get_settings().guest_access_enabled:
+        return
+
+    import asyncio
+
+    from app.database import SessionLocal
+    from app.guest.service import sweep_expired
+
+    async def _loop() -> None:
+        interval = get_settings().guest_purge_interval_seconds
+        while True:
+            try:
+                db = SessionLocal()
+                try:
+                    result = sweep_expired(db)
+                    if result["purged"] or result["failed"]:
+                        logger.info("guest_purge_tick %s", result)
+                finally:
+                    db.close()
+            except Exception:
+                logger.exception("guest_purge_tick_failed")
+            await asyncio.sleep(interval)
+
+    app.state.guest_purge_task = asyncio.create_task(_loop())
+    logger.info(
+        "guest_purge_started interval_seconds=%d", get_settings().guest_purge_interval_seconds
+    )

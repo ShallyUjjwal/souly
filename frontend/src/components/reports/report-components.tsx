@@ -2,9 +2,11 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { useAutosave } from "@/lib/use-autosave";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Modal } from "@/components/ui/overlays";
 import { formatInteger } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { VisualizationRenderer, derivedVisualizationType } from "@/components/charts/renderer";
@@ -32,19 +34,21 @@ export type ReportBlockViewProps = {
 export const ANALYSIS_BACKED: ReadonlyArray<ReportBlockType> = [
   "kpi" as ReportBlockType,
   "chart",
+  "table",
   "insight",
   "possible_driver",
   "analysis",
 ] as const;
 
 // ------------------------------------------------------------- KpiBody
-export function KpiBody({ block, value }: {
+export function KpiBody({ block, value, label }: {
   block: ReportBlockRendered;
   value?: string | number;
+  label?: string;
 }) {
   const display = value ?? "—";
   const kpiLabel =
-    block.title ?? (block.content?.kpi_label as string | undefined) ?? "Value";
+    (block.content?.kpi_label as string | undefined) ?? label ?? "Value";
   return (
     <div className="flex h-full flex-col justify-center">
       <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -53,6 +57,9 @@ export function KpiBody({ block, value }: {
       <span className="mt-1 truncate text-3xl font-semibold tracking-tight tabular-nums">
         {display}
       </span>
+      {block.title ? (
+        <p className="mt-1 truncate text-xs text-muted-foreground">{block.title}</p>
+      ) : null}
     </div>
   );
 }
@@ -157,31 +164,113 @@ export function ReportConclusionBlock({
 }
 
 // ------------------------------------------------------------- ReportKPIBlock
-/** The first scalar cell of an analysis result — a KPI block renders one value. */
-function firstResultCell(result: unknown): string | number | undefined {
-  if (!result || typeof result !== "object") return undefined;
+const KPI_NUMERIC_TYPES = new Set([
+  "numeric",
+  "integer",
+  "float",
+  "decimal",
+  "int",
+  "double",
+  "number",
+]);
+
+/**
+ * Numeric columns a KPI can show: only for a single-row result (one verified
+ * value per column). Grouped results have no single KPI value.
+ */
+export function kpiMetricColumns(result: unknown): string[] {
+  if (!result || typeof result !== "object") return [];
+  const columns = (result as { columns?: unknown }).columns;
   const rows = (result as { rows?: unknown }).rows;
-  if (!Array.isArray(rows) || rows.length === 0) return undefined;
-  const first = rows[0];
-  if (!first || typeof first !== "object") return undefined;
-  for (const cell of Object.values(first as Record<string, unknown>)) {
-    if (typeof cell === "string" || typeof cell === "number") return cell;
-  }
-  return undefined;
+  if (!Array.isArray(columns) || !Array.isArray(rows) || rows.length !== 1) return [];
+  return columns
+    .filter(
+      (column): column is { name: string; type: string } =>
+        !!column &&
+        typeof column === "object" &&
+        typeof (column as { name?: unknown }).name === "string" &&
+        KPI_NUMERIC_TYPES.has((column as { type?: string }).type ?? ""),
+    )
+    .map((column) => column.name);
 }
 
-export function ReportKPIBlock({ block }: { block: ReportBlockRendered }) {
-  const value = firstResultCell(block.analysis?.result);
-  if (value === undefined) {
+/**
+ * The KPI value: the metric the author chose, or the only numeric measure.
+ * With several measures and no choice there is no unambiguous value, so none
+ * is guessed.
+ */
+export function resultKpi(
+  result: unknown,
+  metric?: string | null,
+): { value: string | number; label: string } | undefined {
+  const metrics = kpiMetricColumns(result);
+  const name = metric && metrics.includes(metric) ? metric : metrics.length === 1 ? metrics[0] : null;
+  if (!name) return undefined;
+  const row = (result as { rows: unknown[] }).rows[0];
+  if (!row || typeof row !== "object") return undefined;
+  const value = (row as Record<string, unknown>)[name];
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  return { value, label: name };
+}
+
+function chosenMetric(block: { configuration: Record<string, unknown> | null }): string | null {
+  const metric = block.configuration?.metric;
+  return typeof metric === "string" ? metric : null;
+}
+
+export function ReportKPIBlock({
+  block,
+  editMode = false,
+  onConfigure,
+}: {
+  block: ReportBlockRendered;
+  editMode?: boolean;
+  onConfigure?: (block: ReportBlockRendered, configuration: Record<string, unknown>) => void;
+}) {
+  const metric = chosenMetric(block);
+  const metrics = kpiMetricColumns(block.analysis?.result);
+  const kpi = resultKpi(block.analysis?.result, metric);
+  const selector =
+    editMode && onConfigure && metrics.length >= 2 ? (
+      <label className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <span>Show</span>
+        <select
+          aria-label="KPI metric"
+          value={metric && metrics.includes(metric) ? metric : ""}
+          onChange={(event) => onConfigure(block, { metric: event.target.value })}
+          className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
+        >
+          <option value="" disabled>
+            Choose a verified value…
+          </option>
+          {metrics.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+    ) : null;
+  if (!kpi) {
     return (
-      <div className="flex h-full flex-col items-start justify-center gap-2 rounded-xl border border-border bg-surface-muted/40 p-4">
-        <p className="text-sm text-muted-foreground">
-          No verified value is available for this KPI yet.
-        </p>
+      <div className="flex h-full flex-col justify-center">
+        {selector}
+        <div className="flex flex-col items-start justify-center gap-2 rounded-xl border border-border bg-surface-muted/40 p-4">
+          <p className="text-sm text-muted-foreground">
+            {selector
+              ? "This analysis has several verified values. Choose which one this KPI shows."
+              : "This KPI cannot be represented as one unambiguous verified value."}
+          </p>
+        </div>
       </div>
     );
   }
-  return <KpiBody block={block} value={value} />;
+  return (
+    <div className="flex h-full flex-col justify-center">
+      {selector}
+      <KpiBody block={block} value={kpi.value} label={kpi.label} />
+    </div>
+  );
 }
 
 // ------------------------------------------------------------- ReportTableBlock
@@ -247,11 +336,14 @@ export function AnalysisBackedBody({
   })();
   const vizType: VisualizationType = brief?.visualization?.primary.type ?? derivedVisualizationType(result);
   const summaryText = block.summary ?? (block.content?.summary_text as string | undefined);
-  const sectionSummary = block.summary_source_analysis_id ? (
+  const hasSummary = typeof summaryText === "string" && summaryText.trim().length > 0;
+  const sectionSummary = hasSummary ? (
     <div className="mt-3 rounded-lg border border-border bg-surface-muted/40 p-3 space-y-2">
       <div className="flex items-center gap-2">
         <h4 className="text-xs font-semibold">Summary</h4>
-        <span className="text-[11px] text-subtle-foreground">from {block.summary_source_analysis_id.slice(0, 8)}</span>
+        {block.summary_source_analysis_id ? (
+          <span className="text-[11px] text-subtle-foreground">from {block.summary_source_analysis_id.slice(0, 8)}</span>
+        ) : null}
       </div>
       <p className="text-sm leading-relaxed text-foreground">{summaryText ?? "<no summary>"}</p>
       {block.evidence && block.evidence.length > 0 ? (
@@ -613,24 +705,224 @@ export function ReportCard({ report }: { report: ReportSummary }) {
   );
 }
 
+// ------------------------------------------------------------- ConfirmDialog
+/** A destructive action the user must confirm (nothing happens on Cancel). */
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel,
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: React.ReactNode;
+  confirmLabel: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title={title}
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="sm" onClick={onConfirm} disabled={busy}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm leading-relaxed text-muted-foreground">{message}</p>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------- EditableTextBlock
+export type SaveBlockContent = (
+  block: ReportBlockRendered,
+  content: Record<string, unknown>,
+  expectedUpdatedAt: string | null,
+) => Promise<ReportBlockRendered>;
+
+const VARIANT_LABELS: Record<string, string> = {
+  executive_summary: "Executive summary",
+  conclusion: "Conclusion",
+};
+
+function storedText(block: ReportBlockRendered): string {
+  const content = (block.content ?? {}) as { body?: unknown; text?: unknown; title?: unknown };
+  const value = block.block_type === "title" ? (content.text ?? content.title) : content.body;
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Inline editor for a text or title block. Edits autosave (debounced,
+ * flushed on blur and when the editor closes); the block's updated_at travels
+ * with each save so an edit made elsewhere is reported as a conflict instead
+ * of being overwritten. The local draft is never discarded on failure.
+ */
+export function EditableTextBlock({
+  block,
+  onSave,
+}: {
+  block: ReportBlockRendered;
+  onSave: SaveBlockContent;
+}) {
+  const isTitle = block.block_type === "title";
+  const field = isTitle ? "text" : "body";
+  const stored = storedText(block);
+  const [draft, setDraft] = React.useState(stored);
+  const [invalid, setInvalid] = React.useState<string | null>(null);
+  const expected = React.useRef<string | null>(block.updated_at || null);
+
+  const autosave = useAutosave<string>(async (value) => {
+    const saved = await onSave(block, { [field]: value }, expected.current);
+    expected.current = saved.updated_at || null;
+  });
+
+  // A change made elsewhere (AI apply, structure apply) while nothing local
+  // is unsaved: show it. With unsaved local text the draft is kept, and the
+  // next save reports the conflict.
+  React.useEffect(() => {
+    if ((block.updated_at || null) === expected.current || autosave.hasUnsaved) return;
+    expected.current = block.updated_at || null;
+    setDraft(stored);
+    setInvalid(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [block.updated_at, stored]);
+
+  function change(value: string) {
+    setDraft(value);
+    if (!value.trim()) {
+      setInvalid(
+        isTitle
+          ? "A title can't be empty. The last saved title is kept."
+          : "Text can't be empty. The last saved text is kept.",
+      );
+      autosave.cancel();
+      return;
+    }
+    setInvalid(null);
+    autosave.schedule(value);
+  }
+
+  const failure = autosave.status === "error" ? autosave.error : null;
+  const conflict = failure instanceof ApiError && failure.status === 409;
+  const failureText = failure
+    ? failure instanceof ApiError
+      ? failure.friendlyMessage
+      : "The change couldn't be saved."
+    : null;
+  const variant = (block.content as { variant?: string } | null)?.variant;
+  const label = isTitle ? "Edit title" : "Edit text";
+
+  return (
+    <div className="space-y-1.5">
+      {variant && VARIANT_LABELS[variant] ? (
+        <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+          {VARIANT_LABELS[variant]}
+        </span>
+      ) : null}
+      {isTitle ? (
+        <input
+          aria-label={label}
+          value={draft}
+          maxLength={500}
+          onChange={(event) => change(event.target.value)}
+          onBlur={() => void autosave.flush().catch(() => undefined)}
+          className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-lg font-semibold outline-none focus:border-border-strong"
+        />
+      ) : (
+        <textarea
+          aria-label={label}
+          value={draft}
+          maxLength={20000}
+          rows={Math.min(14, Math.max(3, draft.split("\n").length + Math.ceil(draft.length / 90)))}
+          onChange={(event) => change(event.target.value)}
+          onBlur={() => void autosave.flush().catch(() => undefined)}
+          className="w-full resize-y rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed outline-none focus:border-border-strong"
+        />
+      )}
+      {invalid ? (
+        <p role="alert" className="text-xs text-destructive">
+          {invalid}
+        </p>
+      ) : failureText ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          <span>{failureText}</span>
+          {conflict ? (
+            <button
+              type="button"
+              className="font-medium underline underline-offset-2"
+              onClick={() => {
+                // Explicit choice: overwrite the other change with this draft.
+                expected.current = null;
+                void autosave.retry().catch(() => undefined);
+              }}
+            >
+              Save mine anyway
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="font-medium underline underline-offset-2"
+              onClick={() => void autosave.retry().catch(() => undefined)}
+            >
+              Retry save
+            </button>
+          )}
+        </div>
+      ) : (
+        <p aria-live="polite" className="h-4 text-[11px] text-subtle-foreground">
+          {autosave.status === "pending" || autosave.status === "saving"
+            ? "Saving…"
+            : autosave.status === "saved"
+              ? "Saved"
+              : ""}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------- ReportBlockView
 export function ReportBlockView({
   block,
   editMode,
   onRemove,
+  onSaveContent,
+  onConfigure,
 }: {
   block: ReportBlockRendered;
   editMode: boolean;
+  /** When given, the block shows its own remove button in edit mode. */
   onRemove?: (block: ReportBlockRendered) => void;
+  /** When given, text and title blocks are edited inline in edit mode. */
+  onSaveContent?: SaveBlockContent;
+  /** When given, KPI blocks offer a metric choice in edit mode. */
+  onConfigure?: (block: ReportBlockRendered, configuration: Record<string, unknown>) => void;
 }) {
   // Executive summaries and conclusions are `text` blocks distinguished by
   // content.variant, so KPI is the only analysis-backed special case here.
   if (block.block_type === "kpi") {
     return block.analysis_available && block.analysis ? (
-      <ReportKPIBlock block={block} />
+      <ReportKPIBlock block={block} editMode={editMode} onConfigure={onConfigure} />
     ) : (
       <UnavailableBody />
     );
+  }
+
+  if (editMode && onSaveContent && (block.block_type === "text" || block.block_type === "title")) {
+    return <EditableTextBlock key={block.id} block={block} onSave={onSaveContent} />;
   }
 
   // A severed reference must not render the empty-result fallback: an empty
@@ -646,7 +938,7 @@ export function ReportBlockView({
     return (
       <div className={cn("group relative", block.width === 2 && "md:col-span-2")}>
         <hr className="w-full border-border" />
-        {editMode ? (
+        {editMode && onRemove ? (
           <button
             type="button"
             aria-label="Remove divider"
@@ -676,7 +968,7 @@ export function ReportBlockView({
         {description ? (
           <p className="mt-1 text-sm text-muted-foreground">{description}</p>
         ) : null}
-        {editMode ? (
+        {editMode && onRemove ? (
           <button
             type="button"
             aria-label="Remove title block"
@@ -704,7 +996,7 @@ export function ReportBlockView({
         ) : (
           <p className="text-sm leading-relaxed text-foreground">{body}</p>
         )}
-        {editMode ? (
+        {editMode && onRemove ? (
           <button
             type="button"
             aria-label="Remove text block"

@@ -23,6 +23,25 @@ class ColumnRequirement(BaseModel):
     derivation: str | None = None  # e.g. "revenue - cost"; only set when derived
 
 
+class PlanConstraint(BaseModel):
+    """A requirement the plan makes of the SQL that answers it, expressed in a
+    form backend code can verify against the generated statement.
+
+    These never become SQL on their own: the SQL generator is told about them,
+    and ``app/analysis/conformance.py`` checks the generated SQL actually
+    satisfies each one before it is executed. A missing constraint is a refused
+    analysis, not a silently broader answer.
+    """
+
+    kind: Literal["time_period", "comparison", "filter", "grouping"]
+    description: str
+    column: str | None = None
+    # Multi-table plans only: the PHYSICAL table the column must come from, so
+    # a same-named column of another table cannot satisfy the requirement.
+    table: str | None = None
+    values: list[str] = []
+
+
 class AIAnalysisPlanSuggestion(BaseModel):
     """What the AI is asked to propose when deterministic planning can't
     confidently classify a question. Deliberately narrower than AnalysisPlan:
@@ -69,6 +88,11 @@ class AnalysisPlan(BaseModel):
     comparison_period: str | None = None
     sort_direction: Literal["asc", "desc"] | None = None
     limit: int | None = None
+
+    # Mandatory, verifiable requirements (explicit time periods, comparisons,
+    # conversation-resolved filters). Checked against the generated SQL by
+    # app/analysis/conformance.py before anything executes.
+    constraints: list[PlanConstraint] = []
 
     # Populated mainly for DRIVER_ANALYSIS/EXPLORATORY: dimensions/metrics that
     # *could* be investigated, from the dataset's own profile -- never a claim

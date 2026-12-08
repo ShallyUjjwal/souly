@@ -22,6 +22,7 @@ const apiMock = vi.hoisted(() => ({
   getReport: vi.fn(),
   exportReport: vi.fn(),
   reportExportDownloadUrl: vi.fn(),
+  downloadReportExport: vi.fn(),
   getReportShare: vi.fn(),
   createReportShare: vi.fn(),
   revokeReportShare: vi.fn(),
@@ -170,6 +171,13 @@ beforeEach(() => {
   apiMock.getReportShare.mockResolvedValue({ status: "none", url: null, created_at: null, revoked_at: null });
   apiMock.listReportSchedules.mockResolvedValue([]);
   apiMock.reportExportDownloadUrl.mockReturnValue("http://api/reports/r-1/exports/x");
+  apiMock.downloadReportExport.mockResolvedValue({
+    blob: new Blob(["%PDF-1.4"], { type: "application/pdf" }),
+    filename: "Q3-Sales-Performance-2026-12-07.pdf",
+  });
+  // jsdom has no object URLs.
+  URL.createObjectURL = vi.fn(() => "blob:souly-export");
+  URL.revokeObjectURL = vi.fn();
   apiMock.getSharedReport.mockResolvedValue(sharedPayload);
 });
 
@@ -199,6 +207,53 @@ describe("ExportMenu", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: /export powerpoint/i }));
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("downloads with the workspace-aware API and the server's report-based filename", async () => {
+    apiMock.exportReport.mockResolvedValue({ id: "x", status: "completed", format: "pdf" });
+    const names: string[] = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    render(<ExportMenu report={detail} onDone={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^export$/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /export pdf/i }));
+    await waitFor(() => expect(apiMock.downloadReportExport).toHaveBeenCalledWith("r-1", "x"));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    expect(names).toEqual(["Q3-Sales-Performance-2026-12-07.pdf"]);
+    expect(URL.createObjectURL).toHaveBeenCalled();
+  });
+
+  it("falls back to a sanitized report name when the server sends no filename", async () => {
+    apiMock.exportReport.mockResolvedValue({ id: "x", status: "completed", format: "pptx" });
+    apiMock.downloadReportExport.mockResolvedValue({ blob: new Blob(["PK"]), filename: null });
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    render(<ExportMenu report={{ ...detail, name: 'Q3: "North" / South' }} onDone={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^export$/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /export powerpoint/i }));
+    await waitFor(() => expect(names).toEqual(["Q3-North-South.pptx"]));
+  });
+
+  it("shows an error, not a saved error page, when the download itself fails", async () => {
+    apiMock.exportReport.mockResolvedValue({ id: "x", status: "completed", format: "pdf" });
+    apiMock.downloadReportExport.mockRejectedValue(
+      new FakeApiError(410, "REPORT_EXPORT_FAILED", "The exported file is no longer available."),
+    );
+    const onDone = vi.fn();
+    const clickSpy = stubDownloadClick();
+    render(<ExportMenu report={detail} onDone={onDone} />);
+    fireEvent.click(screen.getByRole("button", { name: /^export$/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /export pdf/i }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/generated but could not be downloaded/i);
+    expect(alert).toHaveTextContent(/no longer available/i);
+    expect(clickSpy).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+    // The menu is usable again for a retry.
+    expect(screen.getByRole("button", { name: /^export$/i })).toBeEnabled();
   });
 });
 
@@ -321,6 +376,37 @@ describe("SharedReportPage", () => {
     expect(screen.getByText("750")).toBeInTheDocument();
     expect(screen.getByText("Powered by Souly AI")).toBeInTheDocument();
     expect(screen.getByText(/Source: Sales/)).toBeInTheDocument();
+  });
+
+  it("does not render a grouped dimension as the shared KPI value", async () => {
+    const kpi = sharedPayload.blocks[0];
+    apiMock.getSharedReport.mockResolvedValue({
+      ...sharedPayload,
+      blocks: [
+        {
+          ...kpi,
+          analysis: {
+            ...kpi.analysis!,
+            result: {
+              columns: [
+                { name: "region", type: "string" },
+                { name: "revenue", type: "numeric" },
+              ],
+              rows: [
+                { region: "North", revenue: "100" },
+                { region: "South", revenue: "200" },
+              ],
+              row_count: 2,
+              truncated: false,
+            },
+          },
+        },
+      ],
+    });
+    render(<SharedReportPage />);
+    expect(await screen.findByRole("heading", { name: "Q3 Review" })).toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText("North")).not.toBeInTheDocument();
   });
 
   it("shows the unavailable message for a dead token", async () => {

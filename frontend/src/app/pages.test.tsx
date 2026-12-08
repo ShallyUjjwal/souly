@@ -6,6 +6,7 @@ const getAnalysisMock = vi.fn();
 const getCachedAnalysisMock = vi.fn();
 const getConversationMock = vi.fn();
 const postMessageMock = vi.fn();
+const listAnalysisEvaluationsMock = vi.fn();
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "id-1" }),
@@ -18,6 +19,7 @@ vi.mock("@/lib/api", () => ({
     getAnalysis: (...a: unknown[]) => getAnalysisMock(...a),
     getConversation: (...a: unknown[]) => getConversationMock(...a),
     postConversationMessage: (...a: unknown[]) => postMessageMock(...a),
+    listAnalysisEvaluations: (...a: unknown[]) => listAnalysisEvaluationsMock(...a),
   },
 }));
 
@@ -27,6 +29,7 @@ import ConversationPage from "@/app/conversations/[id]/page";
 beforeEach(() => {
   vi.clearAllMocks();
   getCachedAnalysisMock.mockReturnValue(undefined);
+  listAnalysisEvaluationsMock.mockResolvedValue({ evaluations: [] });
 });
 
 describe("analysis page — clarification state", () => {

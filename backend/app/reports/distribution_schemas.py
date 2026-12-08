@@ -171,6 +171,8 @@ class SharedBlock(BaseModel):
     title: str | None = None
     description: str | None = None
     content: dict[str, Any] | None = None
+    # KPI blocks: the result column the report author picked to show.
+    kpi_metric: str | None = None
     width: int
     position: int
     # Positional reference into `sections` (null = report start) so the public

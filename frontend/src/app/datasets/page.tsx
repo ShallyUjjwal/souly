@@ -5,9 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, Database, Upload } from "lucide-react";
 
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type { Dataset, DatasetStatus } from "@/lib/types";
-import { formatCompact, formatDate } from "@/lib/format";
+import { countLabel, formatCompact, formatDate } from "@/lib/format";
 import {
   DatasetStatusBadge,
   UploadDatasetButton,
@@ -50,8 +50,21 @@ export default function DatasetsPage() {
     setError(null);
     api
       .listDatasets()
-      .then((d) => alive && setDatasets(d))
-      .catch(() => alive && setError("We couldn't load your datasets. Please try again."));
+      .then((d) => {
+        if (alive) setDatasets(d);
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        if (e instanceof ApiError) {
+          setError(
+            e.status === 401
+              ? "Your session expired. Sign in again to load your datasets."
+              : e.friendlyMessage,
+          );
+        } else {
+          setError("We couldn't load your datasets. Please try again.");
+        }
+      });
     return () => {
       alive = false;
     };
@@ -90,7 +103,10 @@ export default function DatasetsPage() {
         title="Datasets"
         description="Upload and manage the data Souly analyzes. Every analysis is scoped to one dataset, and every number is verified against it."
         actions={
-          <UploadDatasetButton onUploaded={(created) => router.push(`/datasets/${created.id}`)} />
+          <UploadDatasetButton
+            onUploaded={(created) => router.push(`/datasets/${created.id}/schema`)}
+            onImported={() => setReloadToken((token) => token + 1)}
+          />
         }
       />
 
@@ -111,7 +127,8 @@ export default function DatasetsPage() {
           description="Upload a CSV or Excel file to start analyzing your business data. Souly profiles it as soon as it lands."
           action={
             <UploadDatasetButton
-              onUploaded={(created) => router.push(`/datasets/${created.id}`)}
+              onUploaded={(created) => router.push(`/datasets/${created.id}/schema`)}
+              onImported={() => setReloadToken((token) => token + 1)}
             />
           }
         />
@@ -216,12 +233,17 @@ export default function DatasetsPage() {
                               href={`/datasets/${dataset.id}`}
                               className="block min-w-0 rounded-sm"
                             >
-                              <span className="block truncate text-[13px] font-medium text-foreground group-hover:text-accent">
+                              <span className="block break-words text-[13px] font-medium text-foreground group-hover:text-accent">
                                 {dataset.name}
                               </span>
                               <span className="mt-0.5 block truncate font-mono text-[11px] text-subtle-foreground">
                                 {dataset.original_filename}
                               </span>
+                              {dataset.sheet_name ? (
+                                <span className="mt-0.5 block text-[11px] text-subtle-foreground">
+                                  Worksheet “{dataset.sheet_name}”
+                                </span>
+                              ) : null}
                             </Link>
                           </td>
                           <td className="px-4 py-3">
@@ -259,7 +281,7 @@ export default function DatasetsPage() {
                     <Card className="h-full">
                       <Link href={`/datasets/${dataset.id}`} className="block p-4">
                         <div className="flex items-start justify-between gap-3">
-                          <p className="min-w-0 truncate text-[13px] font-medium">
+                          <p className="min-w-0 break-words text-[13px] font-medium">
                             {dataset.name}
                           </p>
                           <DatasetStatusBadge status={dataset.status} />
@@ -267,16 +289,23 @@ export default function DatasetsPage() {
                         <p className="mt-1 truncate font-mono text-[11px] text-subtle-foreground">
                           {dataset.original_filename}
                         </p>
+                        {dataset.sheet_name ? (
+                          <p className="mt-0.5 truncate text-[11px] text-subtle-foreground">
+                            Worksheet “{dataset.sheet_name}”
+                          </p>
+                        ) : null}
                         <dl className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                           <div>
                             <dt className="sr-only">Rows</dt>
                             <dd className="tabular-nums">
-                              {formatCompact(dataset.row_count)} rows
+                              {countLabel(dataset.row_count, "row", "rows", formatCompact)}
                             </dd>
                           </div>
                           <div>
                             <dt className="sr-only">Columns</dt>
-                            <dd className="tabular-nums">{dataset.column_count} cols</dd>
+                            <dd className="tabular-nums">
+                              {countLabel(dataset.column_count, "column")}
+                            </dd>
                           </div>
                           <div>
                             <dt className="sr-only">Uploaded</dt>

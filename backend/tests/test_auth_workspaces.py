@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pytest
 
-from app.auth import AuthContext, _decode_token, get_auth_context
+from app.jwt_verifier import _decode_token
+from app.auth import AuthContext, get_auth_context, set_current_auth
 from app.config import get_settings
 from app.main import app
 from app.models import (
@@ -34,9 +35,9 @@ from app.utils.errors import SoulyError
 
 def _user_workspace(db, label: str):
     user = User(
-        auth_subject=f"sub-{label}-{uuid.uuid4().hex[:8]}",
         email=f"{label}-{uuid.uuid4().hex[:8]}@example.com",
         display_name=label.title(),
+        is_active=True,
     )
     workspace = Workspace(
         name=f"{label.title()} Workspace",
@@ -84,10 +85,11 @@ def _use(client, context: AuthContext) -> None:
 @pytest.fixture()
 def auth_enabled(monkeypatch):
     monkeypatch.setenv("AUTH_REQUIRED", "true")
-    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("AUTH_JWT_SECRET", "test-secret-0123456789abcdefghijklmnopqrstuvwxyz")
     get_settings.cache_clear()
     yield
     app.dependency_overrides.pop(get_auth_context, None)
+    set_current_auth(AuthContext.anonymous())
     get_settings.cache_clear()
 
 
@@ -235,9 +237,7 @@ def test_workspace_selector_rejects_foreign_workspace(db_session):
     with pytest.raises(SoulyError) as exc:
         resolve_context(
             db_session,
-            subject=user_a.auth_subject,
-            email=user_a.email,
-            display_name=user_a.display_name,
+            user_id=user_a.id,
             workspace_header=str(ws_b.id),
         )
     assert exc.value.code == "WORKSPACE_ACCESS_DENIED"
@@ -246,18 +246,20 @@ def test_workspace_selector_rejects_foreign_workspace(db_session):
 def test_expired_token_is_rejected(monkeypatch):
     settings = get_settings().model_copy(
         update={
-            "supabase_url": "https://test.supabase.co",
-            "supabase_jwt_secret": "test-secret",
-            "supabase_jwt_issuer": "https://test.supabase.co/auth/v1",
+            "auth_jwt_secret": "test-secret",
+            "auth_jwt_issuer": "souly",
+            "auth_jwt_audience": "souly-api",
             "auth_required": True,
         }
     )
     monkeypatch.setattr("app.auth.get_settings", lambda: settings)
     token = jwt.encode(
         {
-            "sub": "sub-expired",
-            "aud": "authenticated",
-            "iss": settings.supabase_jwt_issuer,
+            "sub": str(uuid.uuid4()),
+            "sid": str(uuid.uuid4()),
+            "typ": "access",
+            "aud": settings.auth_jwt_audience,
+            "iss": settings.auth_jwt_issuer,
             "exp": datetime.now(timezone.utc) - timedelta(minutes=1),
         },
         "test-secret",
@@ -266,3 +268,42 @@ def test_expired_token_is_rejected(monkeypatch):
     with pytest.raises(SoulyError) as exc:
         _decode_token(token)
     assert exc.value.status_code == 401
+
+
+def test_admin_cannot_escalate_or_modify_owner_and_admin_roles(
+    auth_enabled, client, db_session
+):
+    owner, workspace = _user_workspace(db_session, "owner")
+    admin = User(auth_subject="sub-admin", email="admin@example.com", display_name="Admin")
+    editor = User(auth_subject="sub-editor-role", email="editor-role@example.com", display_name="Editor")
+    db_session.add_all([admin, editor])
+    db_session.flush()
+    db_session.add_all(
+        [
+            WorkspaceMember(workspace_id=workspace.id, user_id=admin.id, role="admin"),
+            WorkspaceMember(workspace_id=workspace.id, user_id=editor.id, role="editor"),
+        ]
+    )
+    db_session.commit()
+    db_session.refresh(admin)
+    db_session.refresh(editor)
+
+    admin_context = _context(admin, workspace, role="admin")
+    _use(client, admin_context)
+    set_current_auth(admin_context)
+    base = f"/workspaces/{workspace.id}/members"
+    assert client.patch(f"{base}/{admin.id}", json={"role": "owner"}).status_code == 403
+    assert client.patch(f"{base}/{owner.id}", json={"role": "editor"}).status_code == 403
+    assert client.patch(f"{base}/{editor.id}", json={"role": "admin"}).status_code == 403
+
+    # An admin may still manage an editor's non-privileged role.
+    promoted = client.patch(f"{base}/{editor.id}", json={"role": "viewer"})
+    assert promoted.status_code == 200
+    assert promoted.json()["role"] == "viewer"
+
+    owner_context = _context(owner, workspace, role="owner")
+    _use(client, owner_context)
+    set_current_auth(owner_context)
+    elevated = client.patch(f"{base}/{editor.id}", json={"role": "admin"})
+    assert elevated.status_code == 200
+    assert elevated.json()["role"] == "admin"

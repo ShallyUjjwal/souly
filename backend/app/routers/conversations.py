@@ -16,7 +16,12 @@ from app.conversations.schemas import (
     InvestigationRequest,
     MessageResponse,
 )
-from app.authorization import assert_dataset_access, current_workspace_id, require_workspace_access
+from app.authorization import (
+    assert_dataset_access,
+    current_guest_session_id,
+    current_workspace_id,
+    require_workspace_access,
+)
 from app.conversations.service import ConversationService
 from app.dependencies import get_db, require_api_key
 
@@ -72,7 +77,10 @@ def list_conversations(db: Session = Depends(get_db)) -> list[ConversationSummar
             updated_at=c.updated_at,
             message_count=count,
         )
-        for c, count in service.list_conversations(workspace_id=current_workspace_id())
+        for c, count in service.list_conversations(
+            workspace_id=current_workspace_id(),
+            guest_session_id=current_guest_session_id(),
+        )
     ]
 
 

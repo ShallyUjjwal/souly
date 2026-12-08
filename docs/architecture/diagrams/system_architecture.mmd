@@ -1,0 +1,12 @@
+flowchart LR
+    U[User browser] -->|HTTPS| N[Next.js 15 / React 19 frontend]
+    N -->|same-origin /api/backend/*| BFF[Next.js server proxy]
+    BFF -->|server API key + verified session| API[FastAPI backend]
+    API --> AUTH[Souly token verification and workspace authorization]
+    API --> DB[(PostgreSQL 18)]
+    API --> AI[OpenAI-compatible or Gemini provider]
+    API --> FS[(Export file storage)]
+    DB --> META[26 application metadata tables]
+    DB --> DATA[One physical table per dataset]
+    C[Caddy / TLS] -. intended production entry .-> N
+    API --> LOGS[Request/audit logs]

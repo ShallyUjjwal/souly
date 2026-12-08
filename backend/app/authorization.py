@@ -77,6 +77,11 @@ async def require_workspace_access(
 
 def _context() -> AuthContext:
     context = current_auth()
+    # A guest is a valid principal: it owns datasets directly and has no
+    # workspace. Demanding `authenticated` here would either reject every guest
+    # request or force guest mode to disable authorization entirely.
+    if context.guest_session is not None:
+        return context
     if get_settings().auth_required and not context.authenticated:
         raise SoulyError(
             code="UNAUTHORIZED",
@@ -88,6 +93,8 @@ def _context() -> AuthContext:
 
 def current_workspace_id() -> uuid.UUID | None:
     context = _context()
+    if context.guest_session is not None:
+        return None
     if get_settings().auth_required and context.workspace_id is None:
         raise SoulyError(
             code="WORKSPACE_ACCESS_DENIED",
@@ -97,9 +104,44 @@ def current_workspace_id() -> uuid.UUID | None:
     return context.workspace_id
 
 
+def current_guest_session_id() -> uuid.UUID | None:
+    """The guest owner for this request, from the verified cookie only."""
+    return _context().guest_session_id
+
+
+def is_guest_principal() -> bool:
+    return _context().guest_session is not None
+
+
+def require_account(feature: str = "This feature") -> None:
+    """Registered-only surfaces fail honestly for a guest, with an actionable code.
+
+    Used for workspace-level features (dashboards, reports, data models,
+    investigations) whose list endpoints have no guest owner to filter by.
+    """
+    if is_guest_principal():
+        raise SoulyError(
+            code="ACCOUNT_REQUIRED",
+            message=f"{feature} needs a Souly account. Create one to keep your work.",
+            status_code=403,
+        )
+
+
 def require_role(minimum: str) -> None:
-    """Enforce the role on the current workspace (no-op when auth is disabled)."""
+    """Enforce the role on the current workspace (no-op when auth is disabled).
+
+    A guest acts as editor inside its own session only. Workspace administration
+    (admin/owner) is never available to a guest.
+    """
     context = _context()
+    if context.guest_session is not None:
+        if minimum in ("viewer", "editor"):
+            return
+        raise SoulyError(
+            code="FORBIDDEN",
+            message="That action needs a Souly account.",
+            status_code=403,
+        )
     if not get_settings().auth_required:
         return
     if context.role is None or ROLE_RANK.get(context.role, -1) < ROLE_RANK[minimum]:
@@ -111,9 +153,19 @@ def require_role(minimum: str) -> None:
 
 
 def _workspace_matches(context: AuthContext, workspace_id: uuid.UUID | None) -> bool:
+    # Guest data is never workspace data, regardless of the AUTH_REQUIRED mode.
+    if context.guest_session is not None:
+        return False
     if not get_settings().auth_required:
         return True
     return workspace_id is not None and workspace_id == context.workspace_id
+
+
+def _guest_owns(context: AuthContext, dataset) -> bool:
+    return (
+        context.guest_session_id is not None
+        and dataset.guest_session_id == context.guest_session_id
+    )
 
 
 def _not_found(code: str, message: str) -> NotFoundError:
@@ -127,6 +179,12 @@ def assert_workspace_access(
 ) -> None:
     """Check a requested workspace id against the current user's membership."""
     context = _context()
+    if context.guest_session is not None:
+        raise SoulyError(
+            code="WORKSPACE_ACCESS_DENIED",
+            message="Workspace features need a Souly account.",
+            status_code=403,
+        )
     if not get_settings().auth_required:
         return
     from app.services.identity_service import get_membership
@@ -155,7 +213,16 @@ def assert_dataset_access(
 ) -> Dataset:
     context = _context()
     dataset = db.get(Dataset, dataset_id)
-    if dataset is None or not _workspace_matches(context, dataset.workspace_id):
+    if dataset is None:
+        raise _not_found("DATASET_NOT_FOUND", "The requested dataset does not exist.")
+    if context.guest_session is not None:
+        # Guest ownership is by session, and a foreign dataset is indistinguishable
+        # from a missing one (404), exactly as for a foreign workspace.
+        if not _guest_owns(context, dataset):
+            raise _not_found("DATASET_NOT_FOUND", "The requested dataset does not exist.")
+        require_role(minimum)
+        return dataset
+    if not _workspace_matches(context, dataset.workspace_id):
         raise _not_found("DATASET_NOT_FOUND", "The requested dataset does not exist.")
     require_role(minimum)
     return dataset

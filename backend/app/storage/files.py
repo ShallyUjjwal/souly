@@ -37,6 +37,14 @@ class FileStorage:
         """Best-effort delete; returns True when something was removed."""
         raise NotImplementedError
 
+    def modified_at(self, relative_path: str) -> float | None:
+        """Epoch seconds of the last write, or None when unknown.
+
+        Retention uses it as a second gate: a row can be old while the file was
+        written (or re-written) recently, and that file must be kept.
+        """
+        return None
+
 
 class LocalFileStorage(FileStorage):
     """Filesystem-backed storage rooted at settings.export_storage_dir."""
@@ -72,32 +80,11 @@ class LocalFileStorage(FileStorage):
             return True
         return False
 
-
-def cleanup_expired_exports(storage: FileStorage, retention_days: int) -> int:
-    """Retention-based cleanup (spec §40). Deletes export files older than the
-    retention window. Callers are responsible for never passing files that are
-    still required by an active share/download — the export service checks
-    `export_id` references before calling this. Returns the number of files
-    removed. Retention days <= 0 disables cleanup entirely."""
-    if retention_days <= 0:
-        return 0
-    root = getattr(storage, "_root", None)
-    if root is None or not Path(root).is_dir():
-        return 0
-    import time
-
-    cutoff = time.time() - retention_days * 86_400
-    removed = 0
-    for candidate in Path(root).rglob("*"):
-        if candidate.is_file() and candidate.stat().st_mtime < cutoff:
-            try:
-                candidate.unlink()
-                removed += 1
-            except OSError:  # pragma: no cover
-                logger.warning("export_cleanup_failed path=%s", candidate)
-    if removed:
-        logger.info("export_cleanup_removed count=%d", removed)
-    return removed
+    def modified_at(self, relative_path: str) -> float | None:
+        try:
+            return self._resolve(relative_path).stat().st_mtime
+        except OSError:
+            return None
 
 
 # Shared default instance (paths are config-derived; cheap to construct).

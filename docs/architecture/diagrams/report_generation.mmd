@@ -1,0 +1,14 @@
+flowchart TD
+    A[Completed verified analyses] --> RB[Report sections and blocks]
+    RB --> REF[Blocks reference analysis ids]
+    REF --> SNAP[Freeze/read persisted result snapshot]
+    SNAP --> PDF[PDF renderer]
+    SNAP --> PPTX[PPTX renderer]
+    PDF --> STORE[(Export file storage)]
+    PPTX --> STORE
+    STORE --> EXP[ReportExport metadata + status]
+    EXP --> DL[Authorized download or shared link]
+    RB --> AI[Optional AI proposal]
+    AI --> REVIEW{User applies?}
+    REVIEW -- no --> DISMISS[Dismiss / audit action]
+    REVIEW -- yes --> RB

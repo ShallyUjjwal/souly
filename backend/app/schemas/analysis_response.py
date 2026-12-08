@@ -46,6 +46,10 @@ class AnalysisEvidence(BaseModel):
 
     source: Literal["dataset"] = "dataset"
     dataset_id: uuid.UUID
+    # Display name captured with the response, so the evidence rail can show
+    # the human-readable source without a second client lookup. Optional for
+    # older callers/tests; the UI keeps its em-dash fallback when absent.
+    dataset_name: str | None = None
     analysis_id: uuid.UUID
     validated_sql: bool = False
     executed: bool = False

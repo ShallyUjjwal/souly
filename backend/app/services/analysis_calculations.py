@@ -8,6 +8,7 @@ all plain Python, not model output. Nothing here invents a value that isn't
 already present in the result.
 """
 
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 TrendDirection = Literal["increasing", "decreasing", "flat", "insufficient_data"]
@@ -80,6 +81,64 @@ def rank_rows_descending(rows: list[dict[str, Any]], value_key: str) -> list[dic
     numeric_only = [(value, row) for value, row in scored if value is not None]
     numeric_only.sort(key=lambda pair: pair[0], reverse=True)
     return [row for _, row in numeric_only]
+
+
+def parse_date_value(value: Any) -> datetime | None:
+    """Parses an already-JSON-safe result value into a comparable datetime, or
+    None when it isn't a date this module can interpret.
+
+    Result rows carry dates as ISO strings (see ResultProcessingService), but
+    datetime/date objects are accepted too so callers holding raw rows work the
+    same way. Timezone-aware values are normalized to naive UTC so that a
+    result mixing offsets ("...Z" and "...+00:00") still compares.
+    """
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, date):
+        moment = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith(("Z", "z")):
+            text = f"{text[:-1]}+00:00"
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if moment.tzinfo is not None:
+        return moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return moment
+
+
+def order_rows_by_date(rows: list[dict[str, Any]], date_key: str) -> list[dict[str, Any]] | None:
+    """Rows sorted chronologically by date_key, or None when a chronological
+    order cannot be established.
+
+    SQL result order is not a time series: the generated query may sort
+    descending, sort by something else, or not sort at all. Reading the first
+    and last row as "before" and "after" is only sound once the rows are ordered
+    by the date column itself.
+
+    Returns None -- never a guessed order -- when any row's date is missing or
+    unparseable, or when two rows share a timestamp (then which one is the
+    endpoint is ambiguous). Callers must not compute a trend in that case.
+    """
+    parsed: list[tuple[datetime, dict[str, Any]]] = []
+    for row in rows:
+        moment = parse_date_value(row.get(date_key))
+        if moment is None:
+            return None
+        parsed.append((moment, row))
+
+    moments = [moment for moment, _ in parsed]
+    if len(set(moments)) != len(moments):
+        return None
+
+    parsed.sort(key=lambda pair: pair[0])
+    return [row for _, row in parsed]
 
 
 def trend_direction(values: list[float | None]) -> TrendDirection:

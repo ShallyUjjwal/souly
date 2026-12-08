@@ -114,11 +114,18 @@ def test_uuid_serialization(sales_dataset):
 
 
 def test_query_timeout(sales_dataset, monkeypatch):
-    # Deterministic slow query via pg_sleep, with the timeout lowered so the test
-    # doesn't actually wait anywhere near the real 30s default.
+    # Deterministic slow read-only query that needs no repeated table reference
+    # and no blocked function: a recursive CTE that would have to generate a
+    # billion rows. (pg_sleep is deliberately blocked by the validator as a DoS
+    # primitive, and a 15-way CROSS JOIN of the same table is now rejected as a
+    # row-multiplying self-join, so the query generates its own rows instead.)
     monkeypatch.setattr(get_settings(), "max_query_execution_seconds", 1)
     svc = SQLExecutionService()
-    sql = f'SELECT pg_sleep(3) FROM "{sales_dataset.table_name}" LIMIT 1'
+    sql = (
+        "WITH RECURSIVE seq(n) AS ("
+        "SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000000000"
+        ") SELECT COUNT(*) AS n FROM seq"
+    )
 
     with pytest.raises(SoulyError) as exc_info:
         svc.execute(sales_dataset, sql)
@@ -126,6 +133,20 @@ def test_query_timeout(sales_dataset, monkeypatch):
 
     # The connection pool must still be usable afterward -- not left broken.
     result, _ = svc.execute(sales_dataset, f'SELECT COUNT(*) AS n FROM "{sales_dataset.table_name}"')
+    assert result.rows[0]["n"] == 4
+
+
+def test_self_join_blocked_before_execution(sales_dataset):
+    """A self cross join would multiply COUNT(*) by the table's own row count;
+    validation must stop it before it reaches the database."""
+    svc = SQLExecutionService()
+    table = sales_dataset.table_name
+
+    with pytest.raises(SoulyError) as exc_info:
+        svc.execute(sales_dataset, f'SELECT COUNT(*) AS n FROM "{table}" a CROSS JOIN "{table}" b')
+    assert exc_info.value.code == "QUERY_EXECUTION_BLOCKED"
+
+    result, _ = svc.execute(sales_dataset, f'SELECT COUNT(*) AS n FROM "{table}"')
     assert result.rows[0]["n"] == 4
 
 

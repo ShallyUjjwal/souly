@@ -36,6 +36,7 @@ from app.ai.provider import (
     AITimeoutError,
 )
 from app.config import get_settings
+from app.observability import tracing
 
 logger = logging.getLogger(__name__)
 
@@ -88,12 +89,46 @@ class GeminiProvider(AIProvider):
     async def generate_structured_output(
         self, *, system_prompt: str, user_prompt: str, response_model: type[T]
     ) -> T:
-        response = await self._generate_with_retries(
-            system_prompt=system_prompt,
-            user_prompt=f"{user_prompt}\n\n{_JSON_ONLY_INSTRUCTION}",
-            response_model=response_model,
-        )
-        return self._parse(response, response_model)
+        operation = tracing.operation_name(response_model)
+        full_user_prompt = f"{user_prompt}\n\n{_JSON_ONLY_INSTRUCTION}"
+        with tracing.observation(
+            name=operation,
+            as_type="generation",
+            model=self._model,
+            input=tracing.capture_text(f"{system_prompt}\n\n{full_user_prompt}"),
+            metadata={
+                "provider": "gemini",
+                "operation": operation,
+                "response_schema": response_model.__name__,
+            },
+            model_parameters={"temperature": 0, "max_output_tokens": self._max_tokens},
+        ) as generation:
+            try:
+                response = await self._generate_with_retries(
+                    system_prompt=system_prompt,
+                    user_prompt=full_user_prompt,
+                    response_model=response_model,
+                )
+                parsed = self._parse(response, response_model)
+            except Exception as exc:
+                tracing.mark_error(generation, exc)
+                raise
+
+            usage = getattr(response, "usage_metadata", None)
+            try:
+                output = response.text
+            except (AttributeError, ValueError):
+                output = None
+            tracing.update(
+                generation,
+                output=tracing.capture_text(output),
+                usage_details=tracing.usage_details(
+                    input_tokens=getattr(usage, "prompt_token_count", None),
+                    output_tokens=getattr(usage, "candidates_token_count", None),
+                    total_tokens=getattr(usage, "total_token_count", None),
+                ),
+            )
+            return parsed
 
     # ---------------------------------------------------------------- request
 

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -56,6 +56,7 @@ class Analysis(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         CheckConstraint(
             f"analysis_type IS NULL OR analysis_type IN {ANALYSIS_TYPES}", name="ck_analyses_analysis_type"
         ),
+        Index("ix_analyses_dataset_created", "dataset_id", "created_at"),
     )
 
     dataset_id: Mapped[uuid.UUID] = mapped_column(

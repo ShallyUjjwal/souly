@@ -1,6 +1,10 @@
 import type {
+  WorkbookInspectResponse,
+  WorkbookUploadResponse,
   AgentResponse,
   AnalystInvestigationDetail,
+  AnomalyDetectionInput,
+  AnomalyDetectionResponse,
   AnalystInvestigationListResponse,
   AnalystInvestigationSummary,
   AnalystPlanPreview,
@@ -17,11 +21,19 @@ import type {
   DashboardItemDetail,
   DashboardItemUpdateInput,
   DashboardListResponse,
+  DashboardWidgetCreateInput,
+  DashboardWidgetPreview,
+  DashboardWidgetSpec,
+  DashboardWidgetUpdateInput,
+  DashboardEditProposal,
+  DashboardFilter,
+  DashboardTemplateSummary,
   Dataset,
   DatasetDetail,
   DatasetListResponse,
   DatasetPreviewResponse,
   DatasetProfileResponse,
+  DatasetSchemaResponse,
   DatasetUploadResponse,
   DataModelDetail,
   DataModelGraph,
@@ -49,12 +61,20 @@ import type {
   AvailableAnalysesResponse,
   GenerateSummaryResponse,
   ProposeStructureResponse,
+  ApplyStructureInput,
+  ApplyStructureResponse,
   RecentAnalysisEntry,
+  HumanEvaluation,
+  HumanEvaluationInput,
+  HumanEvaluationList,
+  HumanEvaluationSummary,
+  PendingReviewList,
   ReportBlockCreateInput,
   ReportBlockUpdateInput,
   ReportCreateInput,
   ReportDetail,
   ReportListResponse,
+  ReportSectionEntry,
   ReportSectionCreateInput,
   ReportSectionUpdateInput,
   ReportSummary,
@@ -73,9 +93,18 @@ import type {
   WorkspaceMemberEntry,
   WorkspaceMemberListResponse,
   WorkspaceRole,
+  InvalidValueStrategy,
+  SchemaAIResponse,
+  DatasetSemanticsResponse,
+  DatasetOverviewResponse,
+  SemanticOverrideInput,
+  SchemaColumnInput,
+  SchemaValidationResponse,
 } from "@/lib/types";
 
-import { getWorkspaceId } from "@/lib/workspace";
+import { clearWorkspaceId, getWorkspaceId } from "@/lib/workspace";
+import { GUEST_BOOTSTRAP_HEADER, guestBootstrapKey } from "@/lib/guest-bootstrap";
+import { CSRF_HEADER, ensureCsrfToken } from "@/lib/csrf";
 
 /*
  * API abstraction — the ONLY module that talks to the backend. UI components
@@ -108,6 +137,21 @@ export class ApiError extends Error {
 }
 
 const FRIENDLY_MESSAGES: Record<string, string> = {
+  CSRF_TOKEN_INVALID: "Your security token expired. Reload the page and try again.",
+  AUTH_RATE_LIMITED: "Too many attempts. Wait a moment and try again.",
+  ACCOUNT_REQUIRED:
+    "That part of Souly needs an account. Your guest work stays available for this browser session.",
+  GUEST_SESSION_EXPIRED:
+    "Start a new guest session to keep exploring. Guest data is not kept after a session ends.",
+  GUEST_SESSION_REQUIRED: "Start a guest session to continue.",
+  GUEST_QUOTA_EXCEEDED:
+    "You've reached this guest session's hourly limit. Create a free account to keep going.",
+  GUEST_DATASET_LIMIT:
+    "A guest session can hold 3 datasets. Delete one, or create an account to keep more.",
+  GUEST_OPERATION_BUSY:
+    "Guest data is being updated. Please retry in a moment.",
+  GUEST_TRANSFER_BUSY:
+    "This guest work is already being moved. Please retry in a moment.",
   NETWORK_ERROR:
     "We couldn't reach the Souly backend. Make sure the API server is running, then try again.",
   AI_NOT_CONFIGURED:
@@ -116,9 +160,50 @@ const FRIENDLY_MESSAGES: Record<string, string> = {
   AI_PROVIDER_ERROR: "The AI provider hit an error. Please try again in a moment.",
   AI_INVALID_RESPONSE:
     "The AI returned something unexpected. Please try rephrasing your question.",
+  // Confirmed in Phase 10E.1: AI rate limit uses the same recovery UX as other
+  // provider errors. Kept explicit here so it has a friendly message even when it
+  // arrives as a 201 generation_failed error block (not just as a transport error).
+  AI_RATE_LIMITED:
+    "Souly is rate-limited on the AI provider right now. Please wait a moment and try again.",
+  AI_GENERATION_FAILED:
+    "Souly couldn't generate a query for this question right now. No query was run. Please try again in a moment.",
+  // Phase 10E.1 fix: this code is produced by the backend when a generated query
+  // fails the safety validator. Keep wording aligned with the existing safety message.
+  SQL_VALIDATION_FAILED:
+    "The generated query was blocked by safety validation before it could run, so nothing was queried. Try rephrasing your question.",
+  // Specific validation outcomes: the reason a query was blocked changes what
+  // the user should do, so each one keeps its own accurate message.
+  INVALID_TABLE:
+    "The generated query referenced a table outside this dataset, so it was blocked before anything ran.",
+  SYSTEM_TABLE_ACCESS:
+    "The generated query tried to read a database system table, so it was blocked before anything ran.",
+  UNSAFE_JOIN:
+    "The generated query joined data in a way that isn't verified for this dataset, so it was blocked before anything ran.",
+  REPEATED_TABLE_REFERENCE:
+    "The generated query read the same table more than once, which can duplicate rows and distort totals, so it was blocked.",
+  NON_READ_ONLY:
+    "The generated query tried to change data. Souly only runs read-only analysis, so nothing was run.",
+  MULTIPLE_STATEMENTS:
+    "The generated query contained more than one statement, so it was blocked before anything ran.",
+  DANGEROUS_FUNCTION:
+    "The generated query called a database function Souly doesn't allow, so it was blocked before anything ran.",
+  QUERY_TOO_LARGE:
+    "The generated query would return more rows than allowed, so it was blocked. Try a narrower question.",
+  INVALID_COLUMN:
+    "The generated query referenced a column that doesn't exist in this dataset, so it was blocked before anything ran.",
+  PLAN_CONFORMANCE_FAILED:
+    "The generated query left out part of what you asked for (a time period, comparison, or filter), so Souly didn't run it. Try restating what you want to see.",
+  AI_RESPONSE_TRUNCATED:
+    "The AI's answer was cut off before it finished. Try a narrower question.",
   DATASET_NOT_FOUND: "This dataset doesn't exist anymore. It may have been deleted.",
   DATASET_NOT_READY: "This dataset is still being processed. Try again in a moment.",
   DATASET_DELETE_FAILED: "The dataset couldn't be deleted. Please try again.",
+  DATASET_UPDATE_FAILED: "The dataset couldn't be updated. Please try again.",
+  INVALID_ANOMALY_METRIC: "Choose a numeric column for anomaly detection.",
+  INVALID_ANOMALY_TIME_COLUMN: "Choose a date or datetime column for the time axis.",
+  INSUFFICIENT_ANOMALY_HISTORY:
+    "There aren't enough time periods in this dataset to compare against a baseline.",
+  ANALYSIS_NOT_EXPORTABLE: "Only a completed analysis can be exported.",
   CONVERSATION_NOT_FOUND: "This conversation doesn't exist anymore.",
   PROFILE_NOT_FOUND: "No profile has been generated for this dataset yet.",
   UNSUPPORTED_FILE_TYPE: "That file type isn't supported. Upload a CSV or Excel file.",
@@ -158,6 +243,10 @@ const FRIENDLY_MESSAGES: Record<string, string> = {
   REPORT_REFRESH_FAILED: "The report could not be refreshed. Please try again.",
   EMAIL_DELIVERY_FAILED: "The email could not be delivered right now. Please try again later.",
   SCHEDULE_INVALID: "That schedule isn't valid — check the frequency, time, and recipient.",
+  WORKSPACE_ACCESS_DENIED:
+    "That workspace isn't available to your account anymore. Reload the page to continue in your default workspace.",
+  INVALID_RESPONSE:
+    "Souly returned an unexpected response. Reload the page and try again.",
   // Phase 25: AI Analyst investigations.
   INVESTIGATION_NOT_FOUND: "This investigation doesn't exist anymore. It may have been deleted.",
   INVESTIGATION_INVALID_STATE: "That action doesn't fit this investigation's current state. Refresh and try again.",
@@ -167,18 +256,106 @@ const FRIENDLY_MESSAGES: Record<string, string> = {
   PLAN_INVALID_DEPENDENCY: "The AI proposed a step order that isn't possible. Ask it to plan again.",
   PLAN_CIRCULAR_DEPENDENCY: "The AI proposed steps that depend on each other in a loop. Ask it to plan again.",
   PLAN_INVALID_FIELD: "The AI referenced fields this source doesn't have. Ask it to plan again.",
+  // Schema review.
+  SCHEMA_VERSION_CONFLICT:
+    "This dataset's schema changed in another tab. Reload the page before saving.",
+  SEMANTIC_OVERRIDE_INVALID:
+    "Some choices don't fit the columns' stored values. Nothing was saved.",
+  SCHEMA_VALIDATION_FAILED:
+    "Some values don't fit the chosen types. Review the validation messages and try again.",
+  DUPLICATE_COLUMN_NAME: "Two columns have the same name. Give each column a unique name.",
+  EMPTY_FINAL_SCHEMA: "Keep at least one column in the final schema.",
+  SCHEMA_COLUMN_SET_MISMATCH:
+    "The column list is out of date. Reload the page and try again.",
+  RAW_SNAPSHOT_UNAVAILABLE:
+    "This older dataset has no raw value snapshot, so its schema can't be rebuilt.",
+  SCHEMA_SAVE_FAILED:
+    "The schema couldn't be applied. The previous dataset was left unchanged.",
 };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestBlob(path: string): Promise<Blob> {
+  return (await requestFile(path, "text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")).blob;
+}
+
+/**
+ * The server's download name from Content-Disposition: the RFC 5987
+ * `filename*` (UTF-8) when present, otherwise the plain `filename`.
+ */
+export function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (extended) {
+    try {
+      return decodeURIComponent(extended[1].trim());
+    } catch {
+      // Malformed encoding: fall back to the plain name.
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"/i.exec(header) ?? /filename\s*=\s*([^;]+)/i.exec(header);
+  const name = plain?.[1]?.trim();
+  return name ? name : null;
+}
+
+/**
+ * Authenticated file download (same workspace header and guest key as every
+ * other API call, so it works in any workspace). Errors surface as ApiError
+ * instead of the browser saving an error page as the "file".
+ */
+async function requestFile(path: string, accept: string): Promise<{ blob: Blob; filename: string | null }> {
   const workspaceId = getWorkspaceId();
+  const bootstrapKey = guestBootstrapKey();
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      credentials: "same-origin",
+      headers: {
+        Accept: accept,
+        ...(workspaceId ? { "X-Workspace-Id": workspaceId } : {}),
+        ...(bootstrapKey ? { [GUEST_BOOTSTRAP_HEADER]: bootstrapKey } : {}),
+      },
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "Network request failed.");
+  }
+  if (!res.ok) {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // Keep the generic message when the body is not JSON.
+    }
+    const err = (body as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
+    throw new ApiError(
+      res.status,
+      err?.code ?? `HTTP_${res.status}`,
+      err?.message ?? `Request failed with status ${res.status}.`,
+      err?.details,
+    );
+  }
+  return { blob: await res.blob(), filename: filenameFromDisposition(res.headers.get("content-disposition")) };
+}
+
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  allowWorkspaceRetry = true,
+): Promise<T> {
+  const workspaceId = getWorkspaceId();
+  const bootstrapKey = guestBootstrapKey();
+  const method = (init?.method ?? "GET").toUpperCase();
+  // Cookie-authenticated mutations carry the double-submit CSRF token.
+  const csrf = method === "GET" || method === "HEAD" ? "" : await ensureCsrfToken();
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
+      credentials: "same-origin",
       headers: {
         Accept: "application/json",
         ...(init?.headers as Record<string, string> | undefined),
         ...(workspaceId ? { "X-Workspace-Id": workspaceId } : {}),
+        ...(bootstrapKey ? { [GUEST_BOOTSTRAP_HEADER]: bootstrapKey } : {}),
+        ...(csrf ? { [CSRF_HEADER]: csrf } : {}),
       },
     });
   } catch {
@@ -197,7 +374,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
 
-  if (res.status === 401 && typeof window !== "undefined") {
+  // A guest session that ended is not a failed sign-in: routing that visitor
+  // to the login screen hides the "start a new guest session" offer. Let the
+  // guest surface handle its own expiry instead.
+  const guestAuthCode = (body as { error?: { code?: string } } | null)?.error?.code;
+  const isGuestAuthError =
+    guestAuthCode === "GUEST_SESSION_EXPIRED" || guestAuthCode === "GUEST_SESSION_REQUIRED";
+  if (res.status === 401 && typeof window !== "undefined" && !isGuestAuthError) {
     window.dispatchEvent(new CustomEvent("souly:session-expired"));
   }
 
@@ -205,6 +388,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const err =
       (body as { error?: { code?: string; message?: string; details?: unknown } } | null)
         ?.error ?? undefined;
+
+    // The selected workspace is a 30-day cookie, so it can outlive membership
+    // or a sign-in as another account. When the backend rejects that selection
+    // every request fails — including /auth/me, which the workspace switcher
+    // needs — leaving dataset loading permanently broken. Drop the stale
+    // preference once and retry against the account's default workspace;
+    // authorization is still enforced server-side on the retry.
+    if (err?.code === "WORKSPACE_ACCESS_DENIED" && workspaceId && allowWorkspaceRetry) {
+      clearWorkspaceId();
+      return request<T>(path, init, false);
+    }
+
     throw new ApiError(
       res.status,
       err?.code ?? `HTTP_${res.status}`,
@@ -285,6 +480,10 @@ export function getCachedAnalysisEntries(): {
   }));
 }
 
+// Directed lookup used by analysis pages so failed-state error text always
+// comes from the same friendly-message table the transport layer uses.
+export const FRIENDLY_ANALYSIS_ERRORS: Readonly<Record<string, string>> = FRIENDLY_MESSAGES;
+
 export const api = {
   // ------------------------------------------------------ identity/workspaces
 
@@ -322,6 +521,15 @@ export const api = {
   // ---------------------------------------------------------------- datasets
   async listDatasets(): Promise<Dataset[]> {
     const data = await request<DatasetListResponse>("/datasets");
+    // Never hand `undefined` to the page: that would leave its loading state
+    // (datasets === null) on screen forever after a contract drift.
+    if (!data || !Array.isArray(data.datasets)) {
+      throw new ApiError(
+        502,
+        "INVALID_RESPONSE",
+        "The datasets response was not valid.",
+      );
+    }
     return data.datasets;
   },
 
@@ -345,14 +553,167 @@ export const api = {
     );
   },
 
-  /** Multipart CSV/Excel upload; the backend ingests and profiles it. */
-  async uploadDataset(file: File): Promise<DatasetUploadResponse> {
+  /** Server-side table search and sorting; identifiers are validated server-side. */
+  getDatasetGrid(
+    id: string,
+    input: {
+      limit: number;
+      offset: number;
+      search?: string;
+      sortBy?: string;
+      sortDir?: "asc" | "desc";
+    },
+  ): Promise<DatasetPreviewResponse> {
+    return request<DatasetPreviewResponse>(`/datasets/${id}/grid`, {
+      ...jsonInit("POST", {
+        limit: input.limit,
+        offset: input.offset,
+        search: input.search || null,
+        sort_by: input.sortBy || null,
+        sort_dir: input.sortDir ?? "asc",
+      }),
+    });
+  },
+
+  /**
+   * Multipart CSV/Excel upload. With background=true the request returns as
+   * soon as the file is staged; the schema page polls processing progress.
+   */
+  async uploadDataset(file: File, background = false): Promise<DatasetUploadResponse> {
     const form = new FormData();
     form.append("file", file);
-    return request<DatasetUploadResponse>("/datasets/upload", {
+    return request<DatasetUploadResponse>(
+      `/datasets/upload${background ? "?background=true" : ""}`,
+      { method: "POST", body: form },
+    );
+  },
+
+  /** Read-only worksheet metadata for a workbook, so the UI can offer a selection. */
+  inspectDatasetWorkbook(file: File): Promise<WorkbookInspectResponse> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<WorkbookInspectResponse>("/datasets/inspect", { method: "POST", body: form });
+  },
+
+  /**
+   * Imports each selected worksheet as its own dataset. Synchronous by design:
+   * the response already carries every ready dataset and per-sheet error.
+   */
+  uploadWorkbook(file: File, sheets: string[]): Promise<WorkbookUploadResponse> {
+    const form = new FormData();
+    form.append("file", file);
+    for (const sheet of sheets) form.append("sheets", sheet);
+    return request<WorkbookUploadResponse>("/datasets/upload/workbook", {
       method: "POST",
       body: form,
     });
+  },
+
+  /** Detected, AI-suggested and final schema for manual review. */
+  getDatasetSchema(id: string): Promise<DatasetSchemaResponse> {
+    return request<DatasetSchemaResponse>(`/datasets/${id}/schema`);
+  },
+
+  validateDatasetSchema(
+    id: string,
+    columns: SchemaColumnInput[],
+    strategy: InvalidValueStrategy,
+  ): Promise<SchemaValidationResponse> {
+    return request<SchemaValidationResponse>(
+      `/datasets/${id}/schema/validate`,
+      jsonInit("POST", { columns, invalid_value_strategy: strategy }),
+    );
+  },
+
+  /** Validates and rebuilds the final table from the retained raw snapshot. */
+  saveDatasetSchema(
+    id: string,
+    columns: SchemaColumnInput[],
+    strategy: InvalidValueStrategy,
+    expectedVersion: number,
+  ): Promise<DatasetSchemaResponse> {
+    return request<DatasetSchemaResponse>(`/datasets/${id}/schema`, {
+      ...jsonInit("PUT", {
+        columns,
+        invalid_value_strategy: strategy,
+        expected_version: expectedVersion,
+      }),
+    });
+  },
+
+  /** Schema-adaptive dashboard: KPIs, quality, slicers, charts, evidence insights. */
+  getDatasetOverview(id: string, filters: DashboardFilter[] = []): Promise<DatasetOverviewResponse> {
+    const query = filters.length ? `?filters=${encodeURIComponent(JSON.stringify(filters))}` : "";
+    return request<DatasetOverviewResponse>(`/datasets/${id}/overview${query}`);
+  },
+
+  /** What each column means: rules, optional calibrated AI, user overrides. */
+  getDatasetSemantics(id: string): Promise<DatasetSemanticsResponse> {
+    return request<DatasetSemanticsResponse>(`/datasets/${id}/semantics`);
+  },
+
+  /** Advisory AI review; degrades to rule-based detection when AI is unavailable. */
+  classifyDatasetSemantics(id: string): Promise<DatasetSemanticsResponse> {
+    return request<DatasetSemanticsResponse>(`/datasets/${id}/semantics/ai`, { method: "POST" });
+  },
+
+  /** Saves user overrides (authoritative); null clears a field back to detection. */
+  saveDatasetSemantics(id: string, columns: SemanticOverrideInput[]): Promise<DatasetSemanticsResponse> {
+    return request<DatasetSemanticsResponse>(`/datasets/${id}/semantics`, jsonInit("PUT", { columns }));
+  },
+
+  /** Advisory AI suggestions; never changes final types. */
+  suggestDatasetSchema(id: string): Promise<SchemaAIResponse> {
+    return request<SchemaAIResponse>(`/datasets/${id}/schema/ai-suggest`, {
+      method: "POST",
+    });
+  },
+
+  /** Renames the display label only; the physical table is unchanged. */
+  renameDataset(id: string, name: string): Promise<DatasetDetail> {
+    return request<DatasetDetail>(`/datasets/${id}`, jsonInit("PATCH", { name }));
+  },
+
+  /** Deterministic statistical deviations; no AI call and no data mutation. */
+  detectAnomalies(
+    id: string,
+    input: AnomalyDetectionInput,
+  ): Promise<AnomalyDetectionResponse> {
+    return request<AnomalyDetectionResponse>(
+      `/datasets/${id}/anomalies`,
+      jsonInit("POST", input),
+    );
+  },
+
+  /** Downloads the persisted verified result without re-running SQL. */
+  async downloadAnalysisExport(
+    id: string,
+    format: "csv" | "xlsx",
+  ): Promise<Blob> {
+    const workspaceId = getWorkspaceId();
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/analysis/${id}/export?format=${format}`, {
+        headers: workspaceId ? { "X-Workspace-Id": workspaceId } : undefined,
+      });
+    } catch {
+      throw new ApiError(0, "NETWORK_ERROR", "Network request failed.");
+    }
+    if (!res.ok) {
+      let body: { error?: { code?: string; message?: string } } | null = null;
+      try {
+        body = await res.json();
+      } catch {
+        // Fall through to a generic error.
+      }
+      const err = body?.error;
+      throw new ApiError(
+        res.status,
+        err?.code ?? `HTTP_${res.status}`,
+        err?.message ?? `Request failed with status ${res.status}.`,
+      );
+    }
+    return res.blob();
   },
 
   /** Deletes the dataset and its physical table (204, no body). */
@@ -384,6 +745,7 @@ export const api = {
     const response = await request<AnalysisResponse>(`/analysis/${id}`);
     const analysis: CachedAnalysis = {
       analysis_id: response.analysis_id,
+      dataset_name: response.evidence?.dataset_name ?? null,
       status: response.status,
       question: response.question,
       analysis_type: response.analysis_type,
@@ -405,6 +767,49 @@ export const api = {
   /** Newest-first navigation entries; fields are navigation-only. */
   listRecentAnalyses(limit = 5): Promise<RecentAnalysisEntry[]> {
     return request<RecentAnalysisEntry[]>(`/analyses?limit=${limit}`);
+  },
+
+  // ------------------------------------------------------- human evaluations
+  /** Submit one human review. `submission_token` makes a retry idempotent. */
+  submitEvaluation(
+    analysisId: string,
+    input: HumanEvaluationInput,
+  ): Promise<HumanEvaluation> {
+    return request<HumanEvaluation>(
+      `/analysis/${analysisId}/evaluations`,
+      jsonInit("POST", input),
+    );
+  },
+
+  /** Every review stored for one analysis, newest first. */
+  listAnalysisEvaluations(analysisId: string): Promise<HumanEvaluationList> {
+    return request<HumanEvaluationList>(`/analysis/${analysisId}/evaluations`);
+  },
+
+  /** Workspace review library (optionally only the caller's own). */
+  listEvaluations(params?: {
+    mine?: boolean;
+    correctness?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<HumanEvaluationList> {
+    const query = new URLSearchParams();
+    if (params?.mine) query.set("mine", "true");
+    if (params?.correctness) query.set("correctness", params.correctness);
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.offset) query.set("offset", String(params.offset));
+    const suffix = query.toString();
+    return request<HumanEvaluationList>(`/evaluations${suffix ? `?${suffix}` : ""}`);
+  },
+
+  /** Completed workspace analyses this reviewer has not evaluated yet. */
+  listPendingReviews(limit = 20): Promise<PendingReviewList> {
+    return request<PendingReviewList>(`/evaluations/pending?limit=${limit}`);
+  },
+
+  /** Workspace review aggregates (counts, mean rating, coverage). */
+  evaluationSummary(): Promise<HumanEvaluationSummary> {
+    return request<HumanEvaluationSummary>("/evaluations/summary");
   },
 
   // ------------------------------------------------------------ conversations
@@ -561,6 +966,7 @@ export const api = {
     dataset_id: string;
     name: string;
     description?: string | null;
+    filters?: DashboardFilter[];
   }): Promise<DashboardDetail> {
     return request<DashboardDetail>("/dashboards", jsonInit("POST", input));
   },
@@ -576,9 +982,95 @@ export const api = {
 
   updateDashboard(
     id: string,
-    input: { name?: string; description?: string | null },
+    input: { name?: string; description?: string | null; filters?: DashboardFilter[] },
   ): Promise<DashboardDetail> {
     return request<DashboardDetail>(`/dashboards/${id}`, jsonInit("PATCH", input));
+  },
+
+  refreshDashboard(id: string): Promise<DashboardDetail> {
+    return request<DashboardDetail>(`/dashboards/${id}/refresh`, { method: "POST" });
+  },
+
+  exportDashboard(id: string, format: "csv" | "xlsx"): Promise<Blob> {
+    return requestBlob(`/dashboards/${id}/export?format=${format}`);
+  },
+
+  createDashboardWidget(
+    dashboardId: string,
+    input: DashboardWidgetCreateInput,
+  ): Promise<DashboardItemDetail> {
+    return request<DashboardItemDetail>(
+      `/dashboards/${dashboardId}/widgets`,
+      jsonInit("POST", input),
+    );
+  },
+
+  updateDashboardWidget(
+    dashboardId: string,
+    itemId: string,
+    input: DashboardWidgetUpdateInput,
+  ): Promise<DashboardItemDetail> {
+    return request<DashboardItemDetail>(
+      `/dashboards/${dashboardId}/widgets/${itemId}`,
+      jsonInit("PATCH", input),
+    );
+  },
+
+  /** Explore: execute a widget spec through validation without persisting it. */
+  previewDashboardWidget(
+    datasetId: string,
+    widget: DashboardWidgetSpec,
+    filters: DashboardFilter[] = [],
+  ): Promise<DashboardWidgetPreview> {
+    return request<DashboardWidgetPreview>(
+      "/dashboards/preview-widget",
+      jsonInit("POST", { dataset_id: datasetId, widget, filters }),
+    );
+  },
+
+  async removeDashboardWidget(dashboardId: string, itemId: string): Promise<void> {
+    await request<void>(`/dashboards/${dashboardId}/widgets/${itemId}`, { method: "DELETE" });
+  },
+
+  listDashboardTemplates(datasetId: string): Promise<DashboardTemplateSummary[]> {
+    return request<DashboardTemplateSummary[]>(`/dashboards/templates?dataset_id=${datasetId}`);
+  },
+
+  createDashboardFromTemplate(input: {
+    dataset_id: string;
+    template_id: string;
+    name?: string | null;
+  }): Promise<DashboardDetail> {
+    return request<DashboardDetail>("/dashboards/from-template", jsonInit("POST", input));
+  },
+
+  generateDashboard(input: {
+    dataset_id: string;
+    prompt: string;
+    name?: string | null;
+  }): Promise<DashboardDetail> {
+    return request<DashboardDetail>("/dashboards/ai", jsonInit("POST", input));
+  },
+
+  generateDashboardInto(id: string, prompt: string): Promise<DashboardDetail> {
+    return request<DashboardDetail>(
+      `/dashboards/${id}/ai/generate`,
+      jsonInit("POST", { prompt }),
+    );
+  },
+
+  proposeDashboardEdit(id: string, prompt: string): Promise<DashboardEditProposal> {
+    return request<DashboardEditProposal>(
+      `/dashboards/${id}/ai/edit`,
+      jsonInit("POST", { prompt }),
+    );
+  },
+
+  applyDashboardEdit(id: string, proposal: DashboardEditProposal): Promise<DashboardDetail> {
+    return request<DashboardDetail>(
+      `/dashboards/${id}/ai/apply`,
+      jsonInit("POST", proposal),
+    );
   },
 
   async deleteDashboard(id: string): Promise<void> {
@@ -825,8 +1317,8 @@ export const api = {
     return request<ReportDetail>("/reports/from-dashboard", jsonInit("POST", input));
   },
 
-  addSection(reportId: string, input: ReportSectionCreateInput): Promise<ReportDetail> {
-    return request<ReportDetail>(
+  addSection(reportId: string, input: ReportSectionCreateInput): Promise<ReportSectionEntry> {
+    return request<ReportSectionEntry>(
       `/reports/${reportId}/sections`,
       jsonInit("POST", input),
     );
@@ -836,8 +1328,8 @@ export const api = {
     reportId: string,
     sectionId: string,
     input: ReportSectionUpdateInput,
-  ): Promise<ReportDetail> {
-    return request<ReportDetail>(
+  ): Promise<ReportSectionEntry> {
+    return request<ReportSectionEntry>(
       `/reports/${reportId}/sections/${sectionId}`,
       jsonInit("PATCH", input),
     );
@@ -849,8 +1341,8 @@ export const api = {
     });
   },
 
-  reorderSections(reportId: string, sectionIds: string[]): Promise<ReportDetail> {
-    return request<ReportDetail>(
+  reorderSections(reportId: string, sectionIds: string[]): Promise<ReportSectionEntry[]> {
+    return request<ReportSectionEntry[]>(
       `/reports/${reportId}/sections/reorder`,
       jsonInit("POST", { section_ids: sectionIds }),
     );
@@ -936,6 +1428,14 @@ export const api = {
   },
 
   /** AI-proposed section skeleton over the report's existing verified analyses. */
+  /** Creates every section and analysis block of a structure in ONE transaction. */
+  applyReportStructure(reportId: string, input: ApplyStructureInput): Promise<ApplyStructureResponse> {
+    return request<ApplyStructureResponse>(
+      `/reports/${reportId}/apply-structure`,
+      jsonInit("POST", input),
+    );
+  },
+
   proposeReportStructure(reportId: string, name: string): Promise<ProposeStructureResponse> {
     return request<ProposeStructureResponse>(
       `/reports/${reportId}/propose-structure`,
@@ -1040,6 +1540,14 @@ export const api = {
     return `${API_BASE}/reports/${reportId}/exports/${exportId}`;
   },
 
+  /** The stored export file and the server's download name for it. */
+  downloadReportExport(reportId: string, exportId: string): Promise<{ blob: Blob; filename: string | null }> {
+    return requestFile(
+      `/reports/${reportId}/exports/${exportId}`,
+      "application/pdf, application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    );
+  },
+
   createReportShare(reportId: string): Promise<ReportShareState> {
     return request<ReportShareState>(
       `/reports/${reportId}/share`,
@@ -1103,4 +1611,84 @@ export const api = {
   getSharedReport(token: string): Promise<SharedReportPayload> {
     return request<SharedReportPayload>(`/shared/reports/${token}`);
   },
+
+  // ------------------------------------------------------- guest access ----
+
+  guestConfig(): Promise<GuestConfig> {
+    return request<GuestConfig>(`/guest/config`);
+  },
+
+  /** Continues this browser's live guest session, or starts a fresh one. */
+  startGuestSession(): Promise<GuestSessionInfo> {
+    return request<GuestSessionInfo>(`/guest/session`, jsonInit("POST", {}));
+  },
+
+  getGuestSession(): Promise<GuestSessionInfo> {
+    return request<GuestSessionInfo>(`/guest/session`);
+  },
+
+  async endGuestSession(): Promise<void> {
+    await request<void>(`/guest/session`, { method: "DELETE" });
+  },
+
+  /** Requires a signed-in user: what would move, before anything moves. */
+  guestTransferPreview(): Promise<GuestTransferPreview> {
+    return request<GuestTransferPreview>(`/guest/transfer-preview`);
+  },
+
+  /** Only ever called after explicit confirmation in the transfer dialog. */
+  transferGuestWork(idempotencyKey: string): Promise<GuestTransferResult> {
+    return request<GuestTransferResult>(
+      `/guest/transfer`,
+      jsonInit("POST", { idempotency_key: idempotencyKey }),
+    );
+  },
+
+  async declineGuestTransfer(): Promise<void> {
+    await request<void>(`/guest/transfer/decline`, { method: "POST" });
+  },
 };
+
+export interface GuestConfig {
+  enabled: boolean;
+  idle_minutes: number;
+  absolute_hours: number;
+}
+
+export interface GuestLimits {
+  datasets_used: number;
+  datasets_limit: number;
+  uploads_used: number;
+  uploads_limit: number;
+  analyses_used: number;
+  analyses_limit: number;
+  idle_expires_at: string;
+  expires_at: string;
+  idle_minutes: number;
+  absolute_hours: number;
+}
+
+export interface GuestSessionInfo {
+  active: boolean;
+  expires_at: string;
+  idle_expires_at: string;
+  state: string;
+  limits: GuestLimits;
+}
+
+export interface GuestTransferPreview {
+  dataset_count: number;
+  conversation_count: number;
+  analysis_count: number;
+  dataset_names: string[];
+  state: string;
+  transferable: boolean;
+}
+
+export interface GuestTransferResult {
+  transfer_id: string;
+  status: string;
+  dataset_count: number;
+  conversation_count: number;
+  idempotent_replay: boolean;
+}

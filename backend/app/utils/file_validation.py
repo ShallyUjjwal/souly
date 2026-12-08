@@ -1,5 +1,9 @@
 """Validates uploaded files before anything touches Pandas or the database.
 
+CSV and JSON are text formats and are sniffed for NUL bytes; XLSX/XLS are
+ZIP/OLE2 containers and are sniffed for their magic numbers. JSON encoding
+(UTF-8) and document shape are checked by the ingestion service.
+
 Trusts nothing about the client: not the filename, not the declared Content-Type,
 not the claimed size. Extension is checked, then the actual byte content is
 sniffed (magic numbers for the binary formats) so a relabeled file can't sneak
@@ -10,7 +14,12 @@ from dataclasses import dataclass
 
 from app.utils.errors import ValidationFailedError
 
-ALLOWED_EXTENSIONS: dict[str, str] = {".csv": "csv", ".xlsx": "xlsx", ".xls": "xls"}
+ALLOWED_EXTENSIONS: dict[str, str] = {
+    ".csv": "csv",
+    ".xlsx": "xlsx",
+    ".xls": "xls",
+    ".json": "json",
+}
 
 # ZIP local file header -- .xlsx is a ZIP container (OOXML).
 _XLSX_MAGIC = b"PK\x03\x04"
@@ -42,7 +51,9 @@ def validate_extension(filename: str) -> str:
     if source_type is None:
         raise ValidationFailedError(
             code="UNSUPPORTED_FILE_TYPE",
-            message="Only CSV and Excel (.csv, .xlsx, .xls) files are supported.",
+            message=(
+                "Only CSV, Excel (.csv, .xlsx, .xls) and JSON (.json) files are supported."
+            ),
             details={"filename": filename},
         )
     return source_type
@@ -78,13 +89,18 @@ def validate_content_matches_extension(content: bytes, source_type: str) -> None
                 code="INVALID_DATASET",
                 message="The file does not look like a valid legacy .xls workbook.",
             )
-    elif source_type == "csv":
-        # CSV has no magic number. Reject obvious binary content (e.g. a renamed
-        # .xlsx/.xls/image) by checking for NUL bytes, which never appear in text.
+    elif source_type in ("csv", "json"):
+        # Neither text format has a magic number. Reject obvious binary content
+        # (e.g. a renamed .xlsx/.xls/image) by checking for NUL bytes, which
+        # never appear in UTF-8 text or valid JSON.
         if b"\x00" in content[:8192]:
             raise ValidationFailedError(
                 code="INVALID_DATASET",
-                message="The file does not look like a valid CSV (binary content detected).",
+                message=(
+                    "The file does not look like a valid CSV (binary content detected)."
+                    if source_type == "csv"
+                    else "The file does not look like valid JSON (binary content detected)."
+                ),
             )
 
 

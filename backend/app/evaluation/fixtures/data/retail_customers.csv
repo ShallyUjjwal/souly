@@ -1,0 +1,6 @@
+customer_id,customer_name,region,segment
+C01,Alice Johnson,North,Education
+C02,Bob Smith,South,Technology
+C03,Carol Lee,East,Healthcare
+C04,David Brown,West,Finance
+C05,Eve Davis,North,Education

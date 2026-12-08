@@ -41,16 +41,21 @@ from app.ai.provider import (
     AITimeoutError,
 )
 from app.insights.evidence import (
+    build_summary_evidence,
     extract_verified_facts,
     statement_numbers_are_supported,
+    unsupported_summary_claims,
 )
 from app.models import Analysis, Report, ReportAIAction, ReportBlock, ReportSection
+from app.observability import tracing
 from app.schemas.analysis_result import AnalysisResult
 from app.utils.errors import SoulyError, ValidationFailedError
 
 logger = logging.getLogger(__name__)
 
 _AI_FAILURES = (AIConfigurationError, AITimeoutError, AIProviderError, AIResponseError)
+
+_ANALYSIS_BACKED_BLOCK_TYPES = ("kpi", "chart", "table", "insight", "possible_driver", "analysis")
 
 _REWRITE_AUDIENCES = ("executive", "business", "technical", "simple", "concise")
 
@@ -307,6 +312,7 @@ class AIReportAssistantService:
         sections_by_id = {s.id: s for s in report.sections}
         blocks_by_id = {b.id: b for b in report.blocks}
         verified_values = self._verified_values(report)
+        self._summary_evidence = self._build_summary_evidence(report, verified_values)
         analysis_ids = {a["analysis_id"] for a in context["verified_analyses"]}
 
         if action_type in ("executive_summary", "conclusion") and not context["verified_analyses"]:
@@ -316,20 +322,27 @@ class AIReportAssistantService:
                 code="REPORT_EMPTY",
                 message="Add verified analyses to this report before generating a summary.",
             )
-        if action_type == "executive_summary":
-            result, proposed, reason = await self._executive_summary(report, context, verified_values, analysis_ids)
-        elif action_type == "conclusion":
-            result, proposed, reason = await self._conclusion(report, context, verified_values, analysis_ids)
-        elif action_type == "rewrite":
-            result, proposed, reason = await self._rewrite(report, context, verified_values, analysis_ids, audience)
-        elif action_type == "restructure":
-            result, proposed, reason = await self._restructure(report, context, sections_by_id)
-        elif action_type == "check":
-            result, proposed, reason = await self._check(report, context, verified_values, analysis_ids)
-        elif action_type == "missing_analysis":
-            result, proposed, reason = await self._missing_analysis(report, context)
-        else:  # assistant
-            result, proposed, reason = await self._assistant(report, context, request_text, verified_values, analysis_ids)
+        with tracing.observation(
+            name="report_assistant_action",
+            metadata={"report_id": str(report.id), "action_type": action_type},
+        ) as action_span:
+            if action_type == "executive_summary":
+                result, proposed, reason = await self._executive_summary(report, context, verified_values, analysis_ids)
+            elif action_type == "conclusion":
+                result, proposed, reason = await self._conclusion(report, context, verified_values, analysis_ids)
+            elif action_type == "rewrite":
+                result, proposed, reason = await self._rewrite(report, context, verified_values, analysis_ids, audience)
+            elif action_type == "restructure":
+                result, proposed, reason = await self._restructure(report, context, sections_by_id)
+            elif action_type == "check":
+                result, proposed, reason = await self._check(report, context, verified_values, analysis_ids)
+            elif action_type == "missing_analysis":
+                result, proposed, reason = await self._missing_analysis(report, context)
+            else:  # assistant
+                result, proposed, reason = await self._assistant(report, context, request_text, verified_values, analysis_ids)
+            tracing.update(action_span, output=_claim_trace_summary(result))
+            if (result or {}).get("supported") is False:
+                tracing.update(action_span, level="WARNING", status_message="REPORT_CLAIMS_UNSUPPORTED")
 
         action = ReportAIAction(
             report_id=report.id,
@@ -389,7 +402,7 @@ a cause."""
             "text": output.text,
             "target": "report.executive_summary",
             "claims": claims,
-            "supported": all(c["status"] in ("verified", "supported") for c in claims),
+            "supported": not any(c["status"] == "unsupported" for c in claims),
         }
         return result, {"text": output.text, "source_analysis_ids": output.source_analysis_ids}, output.reason
 
@@ -404,7 +417,7 @@ a cause."""
             "text": output.text,
             "target": "report.conclusion",
             "claims": claims,
-            "supported": all(c["status"] in ("verified", "supported") for c in claims),
+            "supported": not any(c["status"] == "unsupported" for c in claims),
         }
         return result, {"text": output.text, "source_analysis_ids": output.source_analysis_ids}, output.reason
 
@@ -626,7 +639,7 @@ Return only the requested structured JSON output.""",
                 "text": output.text,
                 "target": output.target or "report.executive_summary",
                 "claims": claims,
-                "supported": all(c["status"] in ("verified", "supported") for c in claims),
+                "supported": not any(c["status"] == "unsupported" for c in claims),
             }
             return result, {"kind": "text", "text": output.text, "target": result["target"]}, output.reason
         if output.restructure is not None:
@@ -682,6 +695,7 @@ Return only the requested structured JSON output.""",
         the text's numbers are checked against verified facts; cited analysis
         ids must be real report analyses. Status per claim chunk."""
         claims: list[dict] = []
+        evidence = getattr(self, "_summary_evidence", None)
         sentences = re.split(r"(?<=[.!?])\s+", text.strip())
         for sentence in sentences[:40]:
             if not sentence.strip():
@@ -693,6 +707,8 @@ Return only the requested structured JSON output.""",
                 status = "verified"
             else:
                 status = "unsupported"
+            if status != "unsupported" and evidence is not None and unsupported_summary_claims(sentence, evidence):
+                status = "unsupported"
             claims.append({"text": sentence.strip()[:500], "status": status})
         # Source mapping: AI-declared ids that don't exist in the report are
         # dropped (never surfaced as provenance).
@@ -702,6 +718,20 @@ Return only the requested structured JSON output.""",
         elif source_ids:
             claims.append({"text": "source_analysis_ids", "status": "unsupported", "analysis_ids": []})
         return claims
+
+    def _build_summary_evidence(self, report: Report, verified_values: list[float]):
+        items = []
+        for analysis in self._context_builder._block_analyses(report):
+            result_data = (analysis.result_metadata or {}).get("result")
+            if not result_data:
+                continue
+            try:
+                items.append((AnalysisResult.model_validate(result_data), analysis.user_question))
+            except Exception:
+                continue
+        evidence = build_summary_evidence(items)
+        evidence.verified_values = list(verified_values) or evidence.verified_values
+        return evidence
 
     def _verified_values(self, report: Report) -> list[float]:
         values: list[float] = []
@@ -789,15 +819,37 @@ def check_report(report: Report, db: Session) -> dict:
     )
     empty_sections = [s for s in sections if not any(b.section_id == s.id for b in blocks)]
 
-    checks.append({"category": "evidence", "status": "complete", "detail": "All analytical blocks reference analyses."})
-    dangling = [b for b in blocks if b.block_type != "text" and b.analysis_id is None]
+    # Title, narrative and divider blocks are structural/presentation-only;
+    # they must never be treated as analyses that lost their evidence. An
+    # analytical block is genuinely dangling when it has no id, or when its
+    # id points at an analysis that no longer exists.
+    analysis_rows = _report_analyses_for_check(db, report)
+    existing_analysis_ids = {a.id for a in analysis_rows}
+    analytical_blocks = [b for b in blocks if b.block_type in _ANALYSIS_BACKED_BLOCK_TYPES]
+    dangling = [
+        b for b in analytical_blocks
+        if b.analysis_id is None or b.analysis_id not in existing_analysis_ids
+    ]
     if dangling:
-        checks[-1] = {
-            "category": "evidence",
-            "status": "attention",
-            "detail": f"{len(dangling)} block(s) have no supporting analysis.",
-        }
+        checks.append(
+            {
+                "category": "evidence",
+                "status": "attention",
+                "detail": f"{len(dangling)} block(s) have no supporting analysis.",
+            }
+        )
         issues.append({"category": "evidence", "title": "Blocks without analyses", "detail": "Some blocks reference no verified analysis."})
+    elif not analytical_blocks:
+        checks.append(
+            {
+                "category": "evidence",
+                "status": "attention",
+                "detail": "The report has no analytical blocks to verify.",
+            }
+        )
+        issues.append({"category": "evidence", "title": "No analytical content", "detail": "Add at least one verified analysis to support the report."})
+    else:
+        checks.append({"category": "evidence", "status": "complete", "detail": "All analytical blocks reference analyses."})
     if not has_summary:
         checks.append({"category": "structure", "status": "attention", "detail": "No executive summary."})
         issues.append({"category": "structure", "title": "Executive summary is missing", "detail": "Add an executive summary for readers who skim."})
@@ -822,7 +874,7 @@ def check_report(report: Report, db: Session) -> dict:
     # Stale analysis detection (spec §26): newest completed analysis age.
     stale: dict | None = None
     completed = [
-        a for a in _report_analyses_for_check(db, report)
+        a for a in analysis_rows
         if a.execution_status == "completed" and a.completed_at is not None
     ]
     if completed:
@@ -870,3 +922,16 @@ def _numbers_preserved(old_text: str, new_text: str, verified_values: list[float
         return False
     return True
 
+
+def _claim_trace_summary(result) -> dict:
+    """Counts only (never claim text or dataset values) for the trace."""
+    if not isinstance(result, dict):
+        return {}
+    claims = result.get("claims")
+    if not isinstance(claims, list):
+        return {"kind": result.get("kind")}
+    counts: dict[str, int] = {}
+    for claim in claims:
+        status = str((claim or {}).get("status", "unknown"))
+        counts[status] = counts.get(status, 0) + 1
+    return {"supported": result.get("supported"), "claim_status_counts": counts, "claims": len(claims)}

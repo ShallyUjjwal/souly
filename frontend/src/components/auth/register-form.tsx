@@ -4,13 +4,14 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { authErrorMessage } from "@/lib/auth";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { authErrorMessage, MIN_PASSWORD_LENGTH } from "@/lib/auth";
+import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 export function RegisterForm() {
   const router = useRouter();
+  const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirm, setConfirm] = React.useState("");
@@ -21,8 +22,8 @@ export function RegisterForm() {
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    if (password.length < 8) {
-      setError("Use a password with at least 8 characters.");
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Use a password with at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (password !== confirm) {
@@ -32,16 +33,8 @@ export function RegisterForm() {
 
     setLoading(true);
     try {
-      const { data, error: authError } = await getSupabaseBrowserClient().auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/")}`,
-        },
-      });
-      if (authError) throw authError;
-
-      if (data.session) {
+      const result = await authClient.register(email, password, name);
+      if (result.kind === "session") {
         router.replace("/");
         router.refresh();
         return;
@@ -57,7 +50,7 @@ export function RegisterForm() {
   if (sent) {
     return (
       <div className="space-y-4 text-sm leading-relaxed text-muted-foreground">
-        <div className="rounded-lg bg-success-muted px-3 py-2 text-xs text-success">
+        <div role="status" className="rounded-lg bg-success-muted px-3 py-2 text-xs text-success">
           Check your inbox
         </div>
         <p>
@@ -65,7 +58,7 @@ export function RegisterForm() {
           Open it to finish setting up your workspace.
         </p>
         <p className="text-xs text-subtle-foreground">
-          Nothing after a few minutes? Check spam, or try signing in once your email is confirmed.
+          Nothing after a few minutes? Check spam, or request a new link from the confirmation page.
         </p>
         <Link href="/login" className="inline-block font-medium text-accent hover:underline">
           Back to sign in
@@ -77,6 +70,20 @@ export function RegisterForm() {
   return (
     <div className="space-y-5">
       <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-1.5">
+          <label htmlFor="register-name" className="text-sm font-medium">
+            Name <span className="font-normal text-subtle-foreground">(optional)</span>
+          </label>
+          <Input
+            id="register-name"
+            type="text"
+            autoComplete="name"
+            maxLength={255}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Your name"
+          />
+        </div>
         <div className="space-y-1.5">
           <label htmlFor="register-email" className="text-sm font-medium">Work email</label>
           <Input
@@ -96,10 +103,11 @@ export function RegisterForm() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={MIN_PASSWORD_LENGTH}
+            maxLength={128}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            placeholder="At least 8 characters"
+            placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
           />
         </div>
         <div className="space-y-1.5">
@@ -109,7 +117,8 @@ export function RegisterForm() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={MIN_PASSWORD_LENGTH}
+            maxLength={128}
             value={confirm}
             onChange={(event) => setConfirm(event.target.value)}
             placeholder="Repeat your password"

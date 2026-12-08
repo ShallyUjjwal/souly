@@ -37,6 +37,10 @@ _SENSITIVE_NAME_HINTS = (
 )
 
 
+# Semantic types (app/services/semantic_detection.py) whose values are personal data.
+_SENSITIVE_SEMANTIC_TYPES = frozenset({"name", "email", "phone", "address"})
+
+
 def _luhn_valid(digits: str) -> bool:
     total = 0
     parity = len(digits) % 2
@@ -94,11 +98,18 @@ def _describe_column(column: ColumnProfile) -> str:
     settings = get_settings()
     redact = settings.llm_redact_sensitive_values
     max_chars = settings.llm_sample_max_chars
-    parts = [f"- {column.name}: type={column.type}, nullable={column.null_count > 0}, likely_role={column.role}"]
+    header = f"- {column.name}: type={column.type}, nullable={column.null_count > 0}, likely_role={column.role}"
+    semantic = getattr(column, "semantic_type", None)
+    if semantic and semantic != "unknown":
+        header += f", meaning={semantic}"
+    parts = [header]
 
-    # Identifiers and named-sensitive fields never contribute raw values.
+    # Identifiers, named-sensitive fields and columns whose VALUES were
+    # classified as personal data never contribute raw values.
     values_are_sensitive = redact and (
-        _sensitive_column(column.name) or column.role == "likely_identifier"
+        _sensitive_column(column.name)
+        or column.role == "likely_identifier"
+        or semantic in _SENSITIVE_SEMANTIC_TYPES
     )
 
     if column.numeric_statistics is not None:

@@ -1,12 +1,12 @@
-"""Supabase-backed authentication and request authorization context.
+"""Application-owned authentication context and request authorization.
 
-The browser never sends a user id or a backend credential. The Next.js BFF
-forwards the user's Supabase access token in the Authorization header; this
-module verifies its signature against the provider's JWKS, checks issuer,
-audience and expiry, and only then resolves the application User/Workspace.
+The Next.js BFF forwards only a Souly-issued access token in the Authorization
+header. Souly verifies its own signature, issuer, audience, type, expiry and
+session revocation, then resolves the application User/Workspace. A client
+cannot supply a user id or workspace identity.
 
-The shared backend API key remains a second, server-to-server gate. It is not
-a user identity and never authorizes workspace access on its own.
+The shared backend API key remains a second, server-to-server gate. It is not a
+user identity and never authorizes workspace access on its own.
 """
 
 from __future__ import annotations
@@ -16,27 +16,52 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-import jwt
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from app.auth_tokens import decode_access_token, validate_access_session
 from app.config import get_settings
 from app.database import get_db
 from app.models.identity import User, Workspace
 from app.utils.errors import SoulyError
 
 _auth_context: ContextVar["AuthContext | None"] = ContextVar("souly_auth_context", default=None)
-_jwks_clients: dict[str, jwt.PyJWKClient] = {}
 
 
 @dataclass(frozen=True)
 class AuthContext:
-    """The server-verified identity and selected workspace for one request."""
+    """The server-verified principal for one request.
+
+    Exactly one of three shapes is valid:
+      - authenticated user:  authenticated=True, user+workspace set, no guest
+      - guest:               authenticated=False, guest_session set, no workspace
+      - open (AUTH_REQUIRED=false): everything None, `principal` == "open"
+
+    A guest is a first-class principal with its own ownership column, never a
+    downgraded user and never an anonymous wildcard.
+    """
 
     user: User | None
     workspace: Workspace | None
     role: str | None
     authenticated: bool
+    guest_session: Any = None
+    session_id: uuid.UUID | None = None
+
+    def __post_init__(self) -> None:
+        if self.guest_session is not None:
+            if self.authenticated or self.user is not None or self.workspace is not None:
+                raise ValueError(
+                    "A guest principal cannot be authenticated, a user, or carry a workspace."
+                )
+
+    @property
+    def principal(self) -> str:
+        if self.guest_session is not None:
+            return "guest"
+        if self.authenticated:
+            return "user"
+        return "open"
 
     @property
     def user_id(self) -> uuid.UUID | None:
@@ -46,9 +71,23 @@ class AuthContext:
     def workspace_id(self) -> uuid.UUID | None:
         return self.workspace.id if self.workspace is not None else None
 
+    @property
+    def guest_session_id(self) -> uuid.UUID | None:
+        return self.guest_session.id if self.guest_session is not None else None
+
     @classmethod
     def anonymous(cls) -> "AuthContext":
         return cls(user=None, workspace=None, role=None, authenticated=False)
+
+    @classmethod
+    def for_guest(cls, guest_session: Any) -> "AuthContext":
+        return cls(
+            user=None,
+            workspace=None,
+            role=None,
+            authenticated=False,
+            guest_session=guest_session,
+        )
 
 
 def current_auth() -> AuthContext:
@@ -62,78 +101,6 @@ def set_current_auth(context: AuthContext) -> None:
 
 def _unauthorized(message: str = "A valid sign-in is required.") -> SoulyError:
     return SoulyError(code="UNAUTHORIZED", message=message, status_code=401)
-
-
-def _auth_not_configured() -> SoulyError:
-    return SoulyError(
-        code="AUTH_NOT_CONFIGURED",
-        message="Sign-in is not configured on this server yet.",
-        status_code=503,
-    )
-
-
-def _jwks_url() -> str:
-    settings = get_settings()
-    if settings.supabase_jwks_url:
-        return settings.supabase_jwks_url
-    base = settings.supabase_url.rstrip("/")
-    if not base:
-        raise _auth_not_configured()
-    return f"{base}/auth/v1/.well-known/jwks.json"
-
-
-def _issuer() -> str:
-    settings = get_settings()
-    if settings.supabase_jwt_issuer:
-        return settings.supabase_jwt_issuer
-    base = settings.supabase_url.rstrip("/")
-    if not base:
-        raise _auth_not_configured()
-    return f"{base}/auth/v1"
-
-
-def _decode_token(token: str) -> dict[str, Any]:
-    settings = get_settings()
-    try:
-        if settings.supabase_jwt_secret:
-            # Legacy HS256 projects only. New Supabase projects use asymmetric
-            # signing keys and are verified through JWKS below.
-            return jwt.decode(
-                token,
-                settings.supabase_jwt_secret,
-                algorithms=["HS256"],
-                audience=settings.supabase_jwt_audience,
-                issuer=_issuer(),
-                options={"require": ["exp", "sub", "aud", "iss"]},
-            )
-
-        url = _jwks_url()
-        client = _jwks_clients.get(url)
-        if client is None:
-            client = jwt.PyJWKClient(
-                url,
-                cache_keys=True,
-                lifespan=settings.auth_jwks_cache_seconds,
-            )
-            _jwks_clients[url] = client
-        signing_key = client.get_signing_key_from_jwt(token)
-        return jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=["ES256", "RS256"],
-            audience=settings.supabase_jwt_audience,
-            issuer=_issuer(),
-            options={"require": ["exp", "sub", "aud", "iss"]},
-        )
-    except SoulyError:
-        raise
-    except jwt.ExpiredSignatureError as exc:
-        raise _unauthorized("Your session has expired. Please sign in again.") from exc
-    except jwt.PyJWTError as exc:
-        raise _unauthorized("Your sign-in token is invalid or expired.") from exc
-    except Exception as exc:
-        # Network/JWKS failures must not degrade into anonymous access.
-        raise _auth_not_configured() from exc
 
 
 def get_auth_context(
@@ -154,36 +121,59 @@ def get_auth_context(
 
     header = request.headers.get("authorization", "")
     if not header.lower().startswith("bearer "):
+        # The Next.js proxy tells us when it could not resolve a session it
+        # believed existed. That must fail closed: an unreadable token is never
+        # an invitation to continue as a guest.
+        if request.headers.get("x-souly-auth-error") == "1":
+            raise _unauthorized()
+        if settings.guest_access_enabled:
+            guest = _resolve_guest(request, db)
+            if guest is not None:
+                context = AuthContext.for_guest(guest)
+                set_current_auth(context)
+                return context
         raise _unauthorized()
     token = header[7:].strip()
     if not token:
         raise _unauthorized()
 
-    claims = _decode_token(token)
+    claims = decode_access_token(token)
+    user_id = uuid.UUID(str(claims["sub"]))
+    session_id = uuid.UUID(str(claims["sid"]))
+    validate_access_session(db, session_id=session_id, user_id=user_id)
+
     from app.services.identity_service import resolve_context
 
     context = resolve_context(
         db,
-        subject=str(claims["sub"]),
-        email=str(claims.get("email") or ""),
-        display_name=_display_name_from_claims(claims),
+        user_id=user_id,
         workspace_header=request.headers.get("x-workspace-id"),
+    )
+    # resolve_context returns a fresh frozen context; attach the verified
+    # session id so downstream code can revoke it if needed.
+    context = AuthContext(
+        user=context.user,
+        workspace=context.workspace,
+        role=context.role,
+        authenticated=context.authenticated,
+        guest_session=None,
+        session_id=session_id,
     )
     set_current_auth(context)
     return context
 
 
+def _resolve_guest(request: Request, db: Session):
+    """Resolve the guest cookie. Failure is always an explicit error, never an
+    empty principal that other code could mistake for 'no filter'."""
+    from app.guest.service import SESSION_COOKIE, resolve_session
+
+    raw = request.cookies.get(SESSION_COOKIE)
+    if not raw:
+        return None
+    return resolve_session(db, raw)
+
+
 def require_authentication(context: AuthContext = Depends(get_auth_context)) -> None:
     """Router-level dependency: resolve identity before the handler runs."""
     set_current_auth(context)
-
-
-def _display_name_from_claims(claims: dict[str, Any]) -> str | None:
-    metadata = claims.get("user_metadata")
-    if isinstance(metadata, dict):
-        for key in ("full_name", "name", "display_name"):
-            value = metadata.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()[:255]
-    value = claims.get("name")
-    return value.strip()[:255] if isinstance(value, str) and value.strip() else None

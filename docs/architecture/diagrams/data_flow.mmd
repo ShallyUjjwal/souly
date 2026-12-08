@@ -1,0 +1,31 @@
+sequenceDiagram
+    actor User
+    participant Next as Next.js + BFF
+    participant API as FastAPI
+    participant Planner as Planner / AI provider
+    participant Validator as SQL AST validator
+    participant Executor as Read-only executor
+    participant DB as PostgreSQL
+
+    User->>Next: Upload data or ask a question
+    Next->>API: Same-origin proxy request
+    API->>DB: Load dataset, profile and workspace scope
+    DB-->>API: Verified metadata
+    API->>Planner: Question + bounded schema context
+    Planner-->>API: Structured analysis / proposed SQL
+    API->>Validator: Parse and validate proposal
+    alt SQL rejected
+        Validator-->>API: Rejection reasons
+        API-->>Next: Controlled validation error
+        Next-->>User: Why the query was blocked
+    else SQL accepted
+        API->>Executor: Validated SQL
+        Executor->>Executor: Re-validate, read-only transaction, limits
+        Executor->>DB: Execute SELECT
+        DB-->>Executor: Rows
+        Executor-->>API: Capped result
+        API->>API: Deterministic summary, chart, evidence
+        API->>DB: Persist analysis result
+        API-->>Next: Result + evidence + visualization
+        Next-->>User: Verified result
+    end

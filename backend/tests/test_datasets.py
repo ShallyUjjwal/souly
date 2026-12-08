@@ -34,9 +34,11 @@ def test_list_multiple_datasets_metadata(client):
     assert names == {"A", "B"}
     for d in body["datasets"]:
         assert set(d.keys()) == {
-            "id", "name", "original_filename", "source_type", "row_count",
-            "column_count", "status", "created_at", "updated_at",
+            "id", "name", "original_filename", "source_type", "sheet_name",
+            "row_count", "column_count", "status", "created_at", "updated_at",
         }
+        # CSV uploads have no worksheet scope.
+        assert d["sheet_name"] is None
         # never leaks columns, profile, or rows in the list view
         assert "columns" not in d
         assert "profile" not in d
@@ -69,6 +71,50 @@ def test_dataset_detail_valid(client):
 
 def test_dataset_detail_missing_returns_404(client):
     response = client.get(f"/datasets/{uuid.uuid4()}")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "DATASET_NOT_FOUND"
+
+
+# -------------------------------------------------------------------- rename
+
+
+def test_rename_dataset_updates_display_name_only(client, db_session):
+    upload = client.post(
+        "/datasets/upload", files={"file": ("q1.csv", b"region,revenue\nNorth,10\n", "text/csv")}
+    )
+    dataset_id = upload.json()["id"]
+    original = db_session.get(Dataset, uuid.UUID(dataset_id))
+    table_name = original.table_name
+
+    response = client.patch(f"/datasets/{dataset_id}", json={"name": "  Q1 Revenue  "})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "Q1 Revenue"
+    assert body["original_filename"] == "q1.csv"
+    assert [c["name"] for c in body["columns"]] == ["region", "revenue"]
+
+    stored = db_session.get(Dataset, uuid.UUID(dataset_id))
+    db_session.refresh(stored)
+    assert stored.name == "Q1 Revenue"
+    assert stored.table_name == table_name
+
+    listed = client.get("/datasets").json()["datasets"]
+    assert listed[0]["name"] == "Q1 Revenue"
+
+
+def test_rename_rejects_blank_or_overlong_name(client):
+    upload = client.post(
+        "/datasets/upload", files={"file": ("x.csv", b"a\n1\n", "text/csv")}
+    )
+    dataset_id = upload.json()["id"]
+    for name in ("   ", "", "x" * 256):
+        response = client.patch(f"/datasets/{dataset_id}", json={"name": name})
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "REQUEST_VALIDATION_FAILED"
+
+
+def test_rename_missing_dataset_returns_404(client):
+    response = client.patch(f"/datasets/{uuid.uuid4()}", json={"name": "New name"})
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "DATASET_NOT_FOUND"
 
@@ -147,6 +193,42 @@ def test_preview_has_more_false_on_last_page(client):
 
     response = client.get(f"/datasets/{dataset_id}/preview?limit=10&offset=0")
     assert response.json()["pagination"]["has_more"] is False
+
+
+def test_grid_search_sort_and_invalid_sort_column(client):
+    upload = client.post(
+        "/datasets/upload",
+        files={
+            "file": (
+                "grid.csv",
+                b"region,revenue\nNorth,300\nSouth,100\nNorth,200\n",
+                "text/csv",
+            )
+        },
+    )
+    dataset_id = upload.json()["id"]
+
+    searched = client.post(
+        f"/datasets/{dataset_id}/grid", json={"search": "north", "limit": 50, "offset": 0}
+    )
+    assert searched.status_code == 200
+    body = searched.json()
+    assert body["pagination"]["total_rows"] == 2
+    assert {row[0] for row in body["rows"]} == {"North"}
+
+    sorted_page = client.post(
+        f"/datasets/{dataset_id}/grid",
+        json={"sort_by": "revenue", "sort_dir": "desc", "limit": 50, "offset": 0},
+    )
+    assert sorted_page.status_code == 200
+    assert [row[1] for row in sorted_page.json()["rows"]] == [300, 200, 100]
+
+    invalid = client.post(
+        f"/datasets/{dataset_id}/grid",
+        json={"sort_by": "not_a_column", "limit": 50, "offset": 0},
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "INVALID_SORT_COLUMN"
 
 
 def test_preview_processing_dataset_returns_409(client, db_session):

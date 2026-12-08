@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { authErrorMessage, safeNextPath } from "@/lib/auth";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -18,8 +18,8 @@ export function LoginForm() {
   const [error, setError] = React.useState<string | null>(null);
 
   const expired = searchParams.get("expired") === "1";
-  const callbackError = searchParams.get("error") === "callback";
   const reset = searchParams.get("reset") === "1";
+  const verified = searchParams.get("verified") === "1";
   const next = safeNextPath(searchParams.get("next"));
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -27,11 +27,7 @@ export function LoginForm() {
     setError(null);
     setLoading(true);
     try {
-      const { error: authError } = await getSupabaseBrowserClient().auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-      if (authError) throw authError;
+      await authClient.login(email, password);
       router.replace(next);
       router.refresh();
     } catch (err) {
@@ -47,9 +43,9 @@ export function LoginForm() {
           Your session expired. Sign in again to continue where you left off.
         </p>
       ) : null}
-      {callbackError ? (
-        <p role="alert" className="rounded-lg bg-destructive-muted px-3 py-2 text-xs leading-relaxed text-destructive">
-          That confirmation link is invalid or has expired. Sign in, or request a new link.
+      {verified ? (
+        <p role="status" className="rounded-lg bg-success-muted px-3 py-2 text-xs leading-relaxed text-success">
+          Your email address is confirmed. Sign in to continue.
         </p>
       ) : null}
       {reset ? (
@@ -97,6 +93,14 @@ export function LoginForm() {
           Sign in
         </Button>
       </form>
+
+      <p className="text-xs leading-relaxed text-subtle-foreground">
+        Had a Souly account before passwords moved into Souly? Use{" "}
+        <Link href="/forgot-password" className="text-accent hover:underline">
+          Forgot password
+        </Link>{" "}
+        once to set a password for it.
+      </p>
 
       <p className="text-center text-sm text-muted-foreground">
         New to Souly?{" "}

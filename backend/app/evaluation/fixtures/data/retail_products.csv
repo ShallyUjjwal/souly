@@ -1,0 +1,6 @@
+product_id,product_name,category,unit_price
+P01,Keyboard,Peripherals,45.0
+P02,Mouse,Peripherals,49.0
+P03,Monitor,Display,340.0
+P04,Keyboard,Peripherals,30.0
+P05,Monitor,Display,210.0

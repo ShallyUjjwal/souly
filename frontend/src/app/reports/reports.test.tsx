@@ -41,6 +41,7 @@ const apiMock = vi.hoisted(() => ({
   listReportAnalyses: vi.fn(),
   generateReportSummary: vi.fn(),
   proposeReportStructure: vi.fn(),
+  applyReportStructure: vi.fn(),
   listDatasets: vi.fn(),
   listDataModels: vi.fn(),
 }));
@@ -218,10 +219,12 @@ describe("ReportsPage (library)", () => {
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/reports/r-new"));
   });
 
-  it("deletes a report from the library", async () => {
+  it("deletes a report from the library after confirmation", async () => {
     apiMock.deleteReport.mockResolvedValue(undefined);
     render(<ReportsPage />);
     fireEvent.click(await screen.findByRole("button", { name: /delete report q3 review/i }));
+    const dialog = await screen.findByRole("dialog", { name: /delete report/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^delete report$/i }));
     await waitFor(() => expect(apiMock.deleteReport).toHaveBeenCalledWith("r-1"));
     await waitFor(() =>
       expect(screen.queryByText("Q3 Review")).not.toBeInTheDocument(),
@@ -300,6 +303,32 @@ describe("ReportBuilderPage", () => {
     });
   });
 
+  it("opens the analysis picker for a table and submits a table block", async () => {
+    apiMock.listReportAnalyses.mockResolvedValue([
+      {
+        analysis_id: "an-table",
+        question: "Revenue by region?",
+        analysis_type: "aggregation",
+        status: "completed",
+        executed: true,
+        created_at: "",
+      } satisfies AvailableAnalysis,
+    ]);
+
+    render(<ReportBuilderPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /edit report/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^table/i }));
+    const dialog = await screen.findByRole("dialog", { name: /add analysis/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^add$/i }));
+
+    await waitFor(() => expect(apiMock.addAnalysisToReport).toHaveBeenCalled());
+    expect(apiMock.addAnalysisToReport).toHaveBeenCalledWith("r-1", {
+      analysis_id: "an-table",
+      block_type: "table",
+      section_id: "s-1",
+    });
+  });
+
   it("generates an executive summary and refreshes the report", async () => {
     apiMock.generateReportSummary.mockResolvedValue({
       summary: "Revenue was 750.",
@@ -322,23 +351,103 @@ describe("ReportBuilderPage", () => {
       available_analysis_count: 2,
     });
     const sectionAfterAdd = {
-      ...detail,
-      sections: [...detail.sections, { id: "s-2", title: "Performance", description: null, position: 1, created_at: "", updated_at: "" }],
+      id: "s-2",
+      title: "Performance",
+      description: null,
+      position: 1,
+      created_at: "",
+      updated_at: "",
     };
-    apiMock.addSection.mockResolvedValue(sectionAfterAdd);
-    apiMock.addAnalysisToReport.mockResolvedValue({ block: detail.blocks[0], section_id: "s-2" });
+    apiMock.applyReportStructure.mockResolvedValue({
+      report: { ...detail, sections: [...detail.sections, sectionAfterAdd] },
+      created_sections: 1,
+      added_analyses: 0,
+      skipped_analysis_ids: ["an-1"],
+    });
 
     render(<ReportBuilderPage />);
     fireEvent.click(await screen.findByRole("button", { name: /suggest structure/i }));
     fireEvent.click(await screen.findByRole("button", { name: /apply structure/i }));
-    await waitFor(() => expect(apiMock.addSection).toHaveBeenCalledWith("r-1", { title: "Performance" }));
     await waitFor(() =>
-      expect(apiMock.addAnalysisToReport).toHaveBeenCalledWith("r-1", {
-        analysis_id: "an-1",
+      expect(apiMock.applyReportStructure).toHaveBeenCalledWith("r-1", {
+        sections: [{ title: "Performance", description: null, analysis_ids: ["an-1"] }],
         block_type: "analysis",
-        section_id: "s-2",
       }),
     );
+    expect(await screen.findByRole("heading", { name: "Performance" })).toBeInTheDocument();
+    expect(apiMock.addSection).not.toHaveBeenCalled();
+  });
+
+  it("adapts the section mutation response without corrupting report state", async () => {
+    const section = {
+      id: "s-2",
+      title: "Margin",
+      description: null,
+      position: 1,
+      created_at: "",
+      updated_at: "",
+    };
+    apiMock.addSection.mockResolvedValue(section);
+
+    render(<ReportBuilderPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /edit report/i }));
+    fireEvent.change(screen.getByLabelText("New section title"), {
+      target: { value: "Margin" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^add$/i }));
+
+    expect(await screen.findByRole("heading", { name: "Margin" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Revenue" })).toBeInTheDocument();
+    expect(apiMock.addSection).toHaveBeenCalledWith("r-1", { title: "Margin" });
+  });
+
+  it("keeps the report intact when a section rename fails", async () => {
+    apiMock.updateSection.mockRejectedValue(
+      new FakeApiError(500, "INTERNAL_SERVER_ERROR", "The change couldn't be saved."),
+    );
+
+    render(<ReportBuilderPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /edit report/i }));
+    fireEvent.click(screen.getByRole("button", { name: /rename section revenue/i }));
+    const input = screen.getByLabelText("Section title");
+    fireEvent.change(input, { target: { value: "Renamed" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(apiMock.updateSection).toHaveBeenCalled());
+    expect(await screen.findByText("The change couldn't be saved.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Revenue" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Renamed" })).not.toBeInTheDocument();
+    // The typed title is kept so the user can retry.
+    expect(screen.getByLabelText("Section title")).toHaveValue("Renamed");
+  });
+
+  it("applies the server's reordered section list to the report", async () => {
+    const second = {
+      id: "s-2",
+      title: "Margin",
+      description: null,
+      position: 1,
+      created_at: "",
+      updated_at: "",
+    };
+    apiMock.getReport.mockResolvedValue({
+      ...detail,
+      sections: [...detail.sections, second],
+    });
+    apiMock.reorderSections.mockResolvedValue([
+      { ...second, position: 0 },
+      { ...detail.sections[0], position: 1 },
+    ]);
+
+    render(<ReportBuilderPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /edit report/i }));
+    fireEvent.click(screen.getByRole("button", { name: /move section revenue down/i }));
+
+    await waitFor(() => expect(apiMock.reorderSections).toHaveBeenCalled());
+    const headings = screen
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => heading.textContent);
+    expect(headings.indexOf("Margin")).toBeLessThan(headings.indexOf("Revenue"));
   });
 });
 
@@ -361,6 +470,82 @@ describe("ReportBlockView", () => {
       />,
     );
     expect(screen.getByText("Summary text.")).toBeInTheDocument();
+  });
+
+  it("does not present a dimension as the KPI value for a grouped result", () => {
+    const analysis = detail.blocks[0].analysis!;
+    render(
+      <ReportBlockView
+        block={block({
+          block_type: "kpi",
+          analysis_id: analysis.analysis_id,
+          analysis: {
+            ...analysis,
+            result: {
+              columns: [
+                { name: "region", type: "string" },
+                { name: "revenue", type: "numeric" },
+              ],
+              rows: [
+                { region: "North", revenue: "100" },
+                { region: "South", revenue: "200" },
+              ],
+              row_count: 2,
+              truncated: false,
+            },
+          },
+        })}
+        editMode={false}
+      />,
+    );
+    expect(screen.getByText(/cannot be represented as one unambiguous/i)).toBeInTheDocument();
+    expect(screen.queryByText("North")).not.toBeInTheDocument();
+  });
+
+  it("renders the single numeric measure for an unambiguous KPI", () => {
+    const analysis = detail.blocks[0].analysis!;
+    render(
+      <ReportBlockView
+        block={block({
+          block_type: "kpi",
+          analysis_id: analysis.analysis_id,
+          analysis: {
+            ...analysis,
+            result: {
+              columns: [
+                { name: "region", type: "string" },
+                { name: "revenue", type: "numeric" },
+              ],
+              rows: [{ region: "North", revenue: "100" }],
+              row_count: 1,
+              truncated: false,
+            },
+          },
+        })}
+        editMode={false}
+      />,
+    );
+    expect(screen.getByText("revenue")).toBeInTheDocument();
+    expect(screen.getByText("100")).toBeInTheDocument();
+    expect(screen.queryByText("North")).not.toBeInTheDocument();
+  });
+
+  it("shows a persisted prepared summary without a source id after reload", () => {
+    const analysis = detail.blocks[0].analysis!;
+    render(
+      <ReportBlockView
+        block={block({
+          block_type: "analysis",
+          analysis_id: analysis.analysis_id,
+          analysis,
+          summary: null,
+          summary_source_analysis_id: null,
+          content: { summary_text: "Persisted prepared summary." },
+        })}
+        editMode={false}
+      />,
+    );
+    expect(screen.getByText("Persisted prepared summary.")).toBeInTheDocument();
   });
 
   it("renders a title block from its content", () => {

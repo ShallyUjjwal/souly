@@ -92,16 +92,16 @@ def validate_relationship_pair(
             details={"dataset_id": str(target.id), "column_name": target_column},
         )
 
-    if not are_types_compatible(source_col.detected_type, target_col.detected_type):
+    if not are_types_compatible(source_col.effective_type, target_col.effective_type):
         raise ValidationFailedError(
             code="INCOMPATIBLE_COLUMNS",
             message=(
-                f"Columns '{source_column}' ({source_col.detected_type}) and "
-                f"'{target_column}' ({target_col.detected_type}) have incompatible types."
+                f"Columns '{source_column}' ({source_col.effective_type}) and "
+                f"'{target_column}' ({target_col.effective_type}) have incompatible types."
             ),
             details={
-                "source_type": source_col.detected_type,
-                "target_type": target_col.detected_type,
+                "source_type": source_col.effective_type,
+                "target_type": target_col.effective_type,
             },
         )
 

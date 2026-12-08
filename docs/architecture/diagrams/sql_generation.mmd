@@ -1,0 +1,18 @@
+flowchart TD
+    Q[Natural-language question] --> P[Deterministic / hybrid planner]
+    P --> C{Clarification needed?}
+    C -- yes --> CL[Return clarification; no SQL executed]
+    C -- no --> CTX[Build bounded schema + redacted sample context]
+    CTX --> AI[AI provider proposes structured SQL]
+    AI --> VAL[Parse with sqlglot]
+    VAL --> READ{Single read-only statement?}
+    READ -- no --> REJ[Reject: NON_READ_ONLY / MULTIPLE_STATEMENTS]
+    READ -- yes --> SCOPE{Only expected dataset/model tables?}
+    SCOPE -- no --> REJ2[Reject: unknown table/schema]
+    SCOPE -- yes --> JOIN{Verified joins and columns?}
+    JOIN -- no --> REJ3[Reject: unsafe/unverified join]
+    JOIN -- yes --> FUNC{Dangerous functions or locks?}
+    FUNC -- yes --> REJ4[Reject: dangerous function/construct]
+    FUNC -- no --> LIMIT{Within result-size limits?}
+    LIMIT -- no --> REJ5[Reject: query too large]
+    LIMIT -- yes --> PASS[Validated SQL]

@@ -19,19 +19,23 @@ import {
   CalendarClock,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
+import { useAutosave } from "@/lib/use-autosave";
 import type {
   AvailableAnalysis,
   ReportBlockRendered,
   ReportBlockType,
   ReportDetail,
   ReportSectionEntry,
+  ReportUpdateInput,
 } from "@/lib/types";
 import {
   ANALYSIS_BACKED,
   AnalysisPickerDialog,
   BlockPalette,
+  ConfirmDialog,
   ReportBlockView,
   ReportEmptyState,
+  type SaveBlockContent,
 } from "@/components/reports/report-components";
 import {
   DropdownMenu,
@@ -47,6 +51,16 @@ import { cn } from "@/lib/utils";
 
 const AUTOSAVE_MS = 700;
 
+type ReportMeta = { name: string; description: string };
+
+function errorText(e: unknown, fallback: string): string {
+  return e instanceof ApiError ? e.friendlyMessage : fallback;
+}
+
+function isConflict(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409;
+}
+
 /** Blocks that need a verified analysis; picking them opens the picker. */
 const ANALYSIS_BLOCK_TYPES: readonly ReportBlockType[] = ANALYSIS_BACKED;
 
@@ -60,10 +74,37 @@ export default function ReportBuilderPage() {
   const [busy, setBusy] = React.useState<string | null>(null);
   const [editError, setEditError] = React.useState<string | null>(null);
 
-  // Autosaved metadata (700ms debounce; server value wins on load).
+  // Autosaved metadata (700ms debounce; server value wins on load). The
+  // report's updated_at travels with each save so a change made in another
+  // tab is reported as a conflict instead of being overwritten.
   const [nameValue, setNameValue] = React.useState("");
   const [descriptionValue, setDescriptionValue] = React.useState("");
-  const metaDirty = React.useRef(false);
+  const [nameError, setNameError] = React.useState<string | null>(null);
+  const metaExpected = React.useRef<string | null>(null);
+  const meta = useAutosave<ReportMeta>(
+    async (value) => {
+      const input: ReportUpdateInput = {
+        description: value.description.trim() ? value.description : null,
+        expected_updated_at: metaExpected.current,
+      };
+      if (value.name.trim()) input.name = value.name.trim();
+      const updated = await api.updateReport(params.reportId, input);
+      metaExpected.current = updated.updated_at;
+      setReport((prev) =>
+        prev
+          ? { ...prev, name: updated.name, description: updated.description, updated_at: updated.updated_at }
+          : prev,
+      );
+    },
+    { delay: AUTOSAVE_MS },
+  );
+
+  // Inline section rename and guarded deletes.
+  const [renaming, setRenaming] = React.useState<{ id: string; value: string; error: string | null } | null>(
+    null,
+  );
+  const [confirmSection, setConfirmSection] = React.useState<ReportSectionEntry | null>(null);
+  const [confirmBlock, setConfirmBlock] = React.useState<ReportBlockRendered | null>(null);
 
   // Section selected in the sidebar (where new blocks land).
   const [activeSectionId, setActiveSectionId] = React.useState<string | null>(null);
@@ -79,7 +120,7 @@ export default function ReportBuilderPage() {
   } | null>(null);
   const [proposal, setProposal] = React.useState<{
     name: string;
-    sections: { title: string; analysis_ids: string[] }[];
+    sections: { title: string; description: string | null; analysis_ids: string[] }[];
   } | null>(null);
 
   // Phase 22 distribution dialogs + toast.
@@ -106,7 +147,7 @@ export default function ReportBuilderPage() {
         setReport(r);
         setNameValue(r.name);
         setDescriptionValue(r.description ?? "");
-        metaDirty.current = false;
+        metaExpected.current = r.updated_at;
         setActiveSectionId(r.sections[0]?.id ?? null);
       })
       .catch((e) => {
@@ -122,32 +163,53 @@ export default function ReportBuilderPage() {
     };
   }, [params.reportId]);
 
-  // Autosave metadata ~700ms after the last keystroke.
+  // Any report the server returns (status change, AI apply) is the newest
+  // version this page has seen: later metadata saves are checked against it.
   React.useEffect(() => {
-    if (!report || !metaDirty.current) return;
-    const timer = setTimeout(() => {
-      setBusy("save");
-      api
-        .updateReport(report.id, {
-          name: nameValue.trim() || report.name,
-          description: descriptionValue,
-        })
-        .then((updated) => {
-          metaDirty.current = false;
-          setReport((prev) =>
-            prev
-              ? { ...prev, name: updated.name, description: updated.description, updated_at: updated.updated_at }
-              : prev,
-          );
-        })
-        .catch((e) =>
-          setEditError(e instanceof ApiError ? e.friendlyMessage : "The change couldn't be saved."),
-        )
-        .finally(() => setBusy(null));
-    }, AUTOSAVE_MS);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nameValue, descriptionValue]);
+    if (report?.updated_at) metaExpected.current = report.updated_at;
+  }, [report?.updated_at]);
+
+  function changeName(value: string) {
+    setNameValue(value);
+    if (!value.trim()) {
+      // Never silently fall back to the old name: say why nothing is saved.
+      setNameError("A report name is required. The last saved name is kept until you enter one.");
+      meta.cancel();
+      return;
+    }
+    setNameError(null);
+    meta.schedule({ name: value, description: descriptionValue });
+  }
+
+  function changeDescription(value: string) {
+    setDescriptionValue(value);
+    meta.schedule({ name: nameValue, description: value });
+  }
+
+  async function reloadLatest() {
+    try {
+      const fresh = await api.getReport(params.reportId);
+      meta.cancel();
+      metaExpected.current = fresh.updated_at;
+      setReport(fresh);
+      setNameValue(fresh.name);
+      setDescriptionValue(fresh.description ?? "");
+      setNameError(null);
+    } catch (e) {
+      setEditError(errorText(e, "The report couldn't be reloaded."));
+    }
+  }
+
+  async function saveMetaAnyway() {
+    try {
+      // Explicit choice: overwrite the other change with this page's text.
+      const fresh = await api.getReport(params.reportId);
+      metaExpected.current = fresh.updated_at;
+      await meta.retry();
+    } catch {
+      // The hook reports the failure.
+    }
+  }
 
   async function run(label: string, action: () => Promise<ReportDetail | void>) {
     setBusy(label);
@@ -166,19 +228,65 @@ export default function ReportBuilderPage() {
 
   const addSection = (title: string) =>
     run("section", async () => {
-      const updated = await api.addSection(params.reportId, { title });
-      setActiveSectionId(updated.sections[updated.sections.length - 1]?.id ?? null);
-      return updated;
+      const section = await api.addSection(params.reportId, { title });
+      setActiveSectionId(section.id);
+      setReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              sections: [...prev.sections, section].sort(
+                (a, b) => a.position - b.position,
+              ),
+            }
+          : prev,
+      );
     });
 
-  const renameSection = (sectionId: string, title: string) =>
-    run("section", () => api.updateSection(params.reportId, sectionId, { title }));
+  async function submitRename(section: ReportSectionEntry) {
+    if (!renaming || renaming.id !== section.id) return;
+    const title = renaming.value.trim();
+    if (!title) {
+      setRenaming({ ...renaming, error: "A section title is required." });
+      return;
+    }
+    if (title === section.title) {
+      setRenaming(null);
+      return;
+    }
+    setBusy("section");
+    try {
+      const updated = await api.updateSection(params.reportId, section.id, {
+        title,
+        expected_updated_at: section.updated_at || null,
+      });
+      setReport((prev) =>
+        prev
+          ? { ...prev, sections: prev.sections.map((entry) => (entry.id === updated.id ? updated : entry)) }
+          : prev,
+      );
+      setRenaming(null);
+    } catch (e) {
+      // Keep the editor open with the typed title so nothing is lost.
+      setRenaming((prev) =>
+        prev && prev.id === section.id
+          ? { ...prev, error: errorText(e, "The section couldn't be renamed.") }
+          : prev,
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
 
-  const deleteSection = (sectionId: string) =>
-    run("section", async () => {
+  const deleteSection = (sectionId: string) => {
+    setConfirmSection(null);
+    return run("section", async () => {
       await api.deleteSection(params.reportId, sectionId);
+      // A deleted section must not stay the target for new blocks or the AI
+      // summary: the next request would 404 with REPORT_SECTION_NOT_FOUND.
+      setActiveSectionId((current) => (current === sectionId ? null : current));
       return api.getReport(params.reportId);
     });
+  };
 
   const moveSection = (section: ReportSectionEntry, dir: -1 | 1) => {
     if (!report) return;
@@ -187,7 +295,17 @@ export default function ReportBuilderPage() {
     const j = i + dir;
     if (j < 0 || j >= ids.length) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
-    return run("section", () => api.reorderSections(params.reportId, ids));
+    return run("section", async () => {
+      const sections = await api.reorderSections(params.reportId, ids);
+      setReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              sections: [...sections].sort((a, b) => a.position - b.position),
+            }
+          : prev,
+      );
+    });
   };
 
   const addBlock = (blockType: ReportBlockType, sectionId: string | null) => {
@@ -203,24 +321,54 @@ export default function ReportBuilderPage() {
     void run("block", () => api.addBlock(params.reportId, { block_type: blockType, section_id: sectionId }));
   };
 
-  const removeBlock = (block: ReportBlockRendered) =>
-    run("block", async () => {
+  const removeBlock = (block: ReportBlockRendered) => {
+    setConfirmBlock(null);
+    return run("block", async () => {
       await api.deleteBlock(params.reportId, block.id);
       return api.getReport(params.reportId);
     });
+  };
+
+  // Narrative text is the user's own writing: confirm before removing it.
+  // Analysis-backed blocks can be added back from the picker at any time.
+  const requestRemoveBlock = (block: ReportBlockRendered) => {
+    if (block.block_type === "text") setConfirmBlock(block);
+    else void removeBlock(block);
+  };
+
+  const saveBlockContent: SaveBlockContent = async (block, content, expectedUpdatedAt) => {
+    const updated = await api.updateBlock(params.reportId, block.id, {
+      content,
+      expected_updated_at: expectedUpdatedAt,
+    });
+    const saved = updated.blocks.find((entry) => entry.id === block.id);
+    if (!saved) throw new Error("This block no longer exists.");
+    // Merge only this block: other blocks may have unsaved local edits.
+    setReport((prev) =>
+      prev ? { ...prev, blocks: prev.blocks.map((entry) => (entry.id === saved.id ? saved : entry)) } : prev,
+    );
+    return saved;
+  };
+
+  const configureBlock = (block: ReportBlockRendered, configuration: Record<string, unknown>) =>
+    run("block", () => api.updateBlock(params.reportId, block.id, { configuration }));
 
   const toggleWidth = (block: ReportBlockRendered) =>
     run("block", () =>
       api.updateBlock(params.reportId, block.id, { width: block.width === 2 ? 1 : 2 }),
     );
 
+  // Blocks move within their own section (or the report start); the server
+  // needs the full block list, so only this group's order changes in it.
   const moveBlock = (block: ReportBlockRendered, dir: -1 | 1) => {
     if (!report) return;
-    const ids = report.blocks.map((b) => b.id);
-    const i = ids.indexOf(block.id);
+    const group = report.blocks.filter((b) => b.section_id === block.section_id).map((b) => b.id);
+    const i = group.indexOf(block.id);
     const j = i + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
+    if (i < 0 || j < 0 || j >= group.length) return;
+    [group[i], group[j]] = [group[j], group[i]];
+    let k = 0;
+    const ids = report.blocks.map((b) => (b.section_id === block.section_id ? group[k++] : b.id));
     return run("block", () => api.reorderBlocks(params.reportId, ids));
   };
 
@@ -229,11 +377,15 @@ export default function ReportBuilderPage() {
     const { blockType, sectionId } = pickerState;
     setPickerState(null);
     void run("block", async () => {
-      await api.addAnalysisToReport(params.reportId, {
+      const added = await api.addAnalysisToReport(params.reportId, {
         analysis_id: analysis.analysis_id,
         block_type: blockType,
         section_id: sectionId,
       });
+      if (added.already_present) {
+        showToast(`That analysis is already in this report as a ${blockType.replace("_", " ")} block. Nothing was added.`);
+        return;
+      }
       return api.getReport(params.reportId);
     });
   };
@@ -252,7 +404,11 @@ export default function ReportBuilderPage() {
   const toggleStatus = () => {
     if (!report) return;
     const next = report.status === "final" ? "draft" : "final";
-    return run("status", () => api.updateReport(params.reportId, { status: next }));
+    return run("status", async () => {
+      // Save a pending title edit first so the two never cross.
+      await meta.flush().catch(() => undefined);
+      return api.updateReport(params.reportId, { status: next });
+    });
   };
 
   const suggestStructure = async () => {
@@ -265,6 +421,7 @@ export default function ReportBuilderPage() {
         name: res.proposal.name,
         sections: res.proposal.sections.map((s) => ({
           title: s.title,
+          description: s.description ?? null,
           analysis_ids: s.analysis_ids,
         })),
       });
@@ -280,21 +437,24 @@ export default function ReportBuilderPage() {
     setBusy("structure");
     setEditError(null);
     try {
-      const byQuestion = new Map<string, string>(); // proposal analysis ids -> picker later
-      void byQuestion;
-      for (const section of proposal.sections) {
-        const updated = await api.addSection(params.reportId, { title: section.title });
-        const created = updated.sections[updated.sections.length - 1];
-        for (const analysisId of section.analysis_ids) {
-          await api.addAnalysisToReport(params.reportId, {
-            analysis_id: analysisId,
-            block_type: "analysis",
-            section_id: created.id,
-          });
-        }
-      }
+      // One request, one transaction: every section and block is created, or
+      // nothing is (no half-applied structure after a failure).
+      const res = await api.applyReportStructure(params.reportId, {
+        sections: proposal.sections.map((section) => ({
+          title: section.title,
+          description: section.description,
+          analysis_ids: section.analysis_ids,
+        })),
+        block_type: "analysis",
+      });
       setProposal(null);
-      setReport(await api.getReport(params.reportId));
+      setReport(res.report);
+      const skipped = res.skipped_analysis_ids.length;
+      showToast(
+        skipped > 0
+          ? `Structure applied. ${skipped} ${skipped === 1 ? "analysis was" : "analyses were"} already in the report and ${skipped === 1 ? "was" : "were"} not added again.`
+          : `Structure applied: ${res.created_sections} sections, ${res.added_analyses} analyses.`,
+      );
     } catch (e) {
       setEditError(e instanceof ApiError ? e.friendlyMessage : "The structure couldn't be applied.");
     } finally {
@@ -372,32 +532,69 @@ export default function ReportBuilderPage() {
         <div className="min-w-0">
           <input
             value={nameValue}
-            onChange={(e) => {
-              metaDirty.current = true;
-              setNameValue(e.target.value);
-            }}
+            onChange={(e) => changeName(e.target.value)}
+            onBlur={() => void meta.flush().catch(() => undefined)}
             aria-label="Report name"
+            aria-invalid={nameError ? true : undefined}
             className="w-full max-w-xl rounded-control border border-transparent bg-transparent px-1.5 py-1 text-page font-semibold tracking-[-0.035em] outline-none transition-colors hover:border-border focus:border-border-strong focus:bg-surface"
           />
           <textarea
             value={descriptionValue}
-            onChange={(e) => {
-              metaDirty.current = true;
-              setDescriptionValue(e.target.value);
-            }}
+            onChange={(e) => changeDescription(e.target.value)}
+            onBlur={() => void meta.flush().catch(() => undefined)}
             aria-label="Report description"
             rows={2}
             placeholder={editMode ? "Add a description…" : ""}
             className="mt-1 w-full max-w-xl resize-none rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-sm text-muted-foreground outline-none transition-colors placeholder:text-subtle-foreground hover:border-border focus:border-border-strong focus:bg-surface"
           />
-          <p className="mt-1 px-1 text-xs text-subtle-foreground">
+          <p className="mt-1 px-1 text-xs text-subtle-foreground" aria-live="polite">
             {report.source_label} · {report.status}
-            {busy === "save" ? " · Saving…" : ""}
+            {meta.status === "pending" || meta.status === "saving"
+              ? " · Saving…"
+              : meta.status === "saved"
+                ? " · Saved"
+                : ""}
           </p>
+          {nameError ? (
+            <p role="alert" className="mt-1 px-1 text-xs text-destructive">
+              {nameError}
+            </p>
+          ) : null}
+          {meta.status === "error" ? (
+            <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 px-1 text-xs text-destructive">
+              <span>{errorText(meta.error, "The change couldn't be saved.")}</span>
+              {isConflict(meta.error) ? (
+                <>
+                  <button
+                    type="button"
+                    className="font-medium underline underline-offset-2"
+                    onClick={() => void reloadLatest()}
+                  >
+                    Reload latest
+                  </button>
+                  <button
+                    type="button"
+                    className="font-medium underline underline-offset-2"
+                    onClick={() => void saveMetaAnyway()}
+                  >
+                    Save mine anyway
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="font-medium underline underline-offset-2"
+                  onClick={() => void meta.retry().catch(() => undefined)}
+                >
+                  Retry save
+                </button>
+              )}
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {busy && busy !== "save" ? (
+          {busy ? (
             <span className="flex items-center gap-1.5 text-xs text-subtle-foreground" role="status">
               <Loader2 className="size-3.5 animate-spin" aria-hidden /> Working…
             </span>
@@ -513,7 +710,36 @@ export default function ReportBuilderPage() {
                   Report start
                 </button>
               </li>
-              {report.sections.map((s) => (
+              {report.sections.map((s) =>
+                renaming?.id === s.id ? (
+                  <li key={s.id} className="space-y-1 px-1 py-1">
+                    <input
+                      autoFocus
+                      aria-label="Section title"
+                      value={renaming.value}
+                      maxLength={255}
+                      onChange={(e) => setRenaming({ ...renaming, value: e.target.value, error: null })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void submitRename(s);
+                        if (e.key === "Escape") setRenaming(null);
+                      }}
+                      className="w-full rounded-lg border border-border bg-surface px-2 py-1 text-sm outline-none focus:border-border-strong"
+                    />
+                    {renaming.error ? (
+                      <p role="alert" className="text-[11px] text-destructive">
+                        {renaming.error}
+                      </p>
+                    ) : null}
+                    <div className="flex gap-1">
+                      <Button size="sm" variant="outline" onClick={() => void submitRename(s)} disabled={busy !== null}>
+                        Save
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setRenaming(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </li>
+                ) : (
                 <li key={s.id} className="group/section flex items-center gap-1">
                   <button
                     type="button"
@@ -530,10 +756,7 @@ export default function ReportBuilderPage() {
                       <button
                         type="button"
                         aria-label={`Rename section ${s.title}`}
-                        onClick={() => {
-                          const title = window.prompt("Section title", s.title);
-                          if (title && title.trim()) void renameSection(s.id, title.trim());
-                        }}
+                        onClick={() => setRenaming({ id: s.id, value: s.title, error: null })}
                         className="rounded p-1 text-subtle-foreground hover:text-foreground"
                       >
                         <Pencil className="size-3" aria-hidden />
@@ -559,7 +782,7 @@ export default function ReportBuilderPage() {
                       <button
                         type="button"
                         aria-label={`Delete section ${s.title}`}
-                        onClick={() => void deleteSection(s.id)}
+                        onClick={() => setConfirmSection(s)}
                         className="rounded p-1 text-subtle-foreground hover:text-destructive"
                       >
                         <Trash2 className="size-3" aria-hidden />
@@ -567,7 +790,8 @@ export default function ReportBuilderPage() {
                     </span>
                   ) : null}
                 </li>
-              ))}
+                ),
+              )}
             </ul>
             {editMode ? (
               <div className="mt-2">
@@ -604,23 +828,25 @@ export default function ReportBuilderPage() {
                       </p>
                     ) : (
                       <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
-                        {g.blocks.map((b) => (
-                          <div key={b.id} className="relative">
-                            {editMode && b.block_type !== "divider" ? (
+                        {g.blocks.map((b, bi) => (
+                          <div key={b.id} className={cn("relative", editMode && "pt-3")}>
+                            {editMode ? (
                               <div className="absolute -top-2 right-2 z-10 flex gap-0.5 rounded-lg border border-border bg-surface p-0.5 shadow-sm">
                                 <button
                                   type="button"
                                   aria-label="Move block up"
+                                  disabled={bi === 0 || busy !== null}
                                   onClick={() => void moveBlock(b, -1)}
-                                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground"
+                                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground disabled:opacity-40"
                                 >
                                   <ArrowUp className="size-3" aria-hidden />
                                 </button>
                                 <button
                                   type="button"
                                   aria-label="Move block down"
+                                  disabled={bi === g.blocks.length - 1 || busy !== null}
                                   onClick={() => void moveBlock(b, 1)}
-                                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground"
+                                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground disabled:opacity-40"
                                 >
                                   <ArrowDown className="size-3" aria-hidden />
                                 </button>
@@ -634,12 +860,22 @@ export default function ReportBuilderPage() {
                                     {b.width === 2 ? "1×" : "2×"}
                                   </button>
                                 ) : null}
+                                <button
+                                  type="button"
+                                  aria-label="Remove block"
+                                  disabled={busy !== null}
+                                  onClick={() => requestRemoveBlock(b)}
+                                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-destructive disabled:opacity-40"
+                                >
+                                  <Trash2 className="size-3" aria-hidden />
+                                </button>
                               </div>
                             ) : null}
                             <ReportBlockView
                               block={b}
                               editMode={editMode}
-                              onRemove={(blk) => void removeBlock(blk)}
+                              onSaveContent={saveBlockContent}
+                              onConfigure={(blk, configuration) => void configureBlock(blk, configuration)}
                             />
                             {b.analysis_id && b.analysis_available ? (
                               <Link
@@ -681,6 +917,35 @@ export default function ReportBuilderPage() {
           onClose={() => setTextDialog(null)}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={confirmSection !== null}
+        title="Delete section?"
+        message={(() => {
+          const count = confirmSection
+            ? report.blocks.filter((b) => b.section_id === confirmSection.id).length
+            : 0;
+          return (
+            <>
+              &ldquo;{confirmSection?.title}&rdquo; and its {count} {count === 1 ? "block" : "blocks"} will be
+              permanently removed from this report. Analyses and datasets are not deleted.
+            </>
+          );
+        })()}
+        confirmLabel="Delete section"
+        busy={busy !== null}
+        onConfirm={() => confirmSection && void deleteSection(confirmSection.id)}
+        onCancel={() => setConfirmSection(null)}
+      />
+      <ConfirmDialog
+        open={confirmBlock !== null}
+        title="Remove text block?"
+        message="This text will be permanently removed from the report."
+        confirmLabel="Remove text"
+        busy={busy !== null}
+        onConfirm={() => confirmBlock && void removeBlock(confirmBlock)}
+        onCancel={() => setConfirmBlock(null)}
+      />
 
       {shareOpen ? <ShareDialog report={report} onClose={() => setShareOpen(false)} /> : null}
       <AIReportAssistant

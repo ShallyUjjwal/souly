@@ -2,25 +2,43 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
-import { authErrorMessage } from "@/lib/auth";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { authErrorMessage, MIN_PASSWORD_LENGTH } from "@/lib/auth";
+import { authClient } from "@/lib/auth-client";
+import { clearWorkspaceId } from "@/lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 export function ResetPasswordForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  // The single-use token from the emailed link. It is sent once to the BFF and
+  // never stored in the browser.
+  const token = searchParams.get("token") ?? "";
   const [password, setPassword] = React.useState("");
   const [confirm, setConfirm] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
+  if (!token) {
+    return (
+      <div className="space-y-4 text-sm leading-relaxed text-muted-foreground">
+        <p role="alert" className="rounded-lg bg-destructive-muted px-3 py-2 text-xs text-destructive">
+          This page needs the link from your password email.
+        </p>
+        <Link href="/forgot-password" className="inline-block font-medium text-accent hover:underline">
+          Request a new link
+        </Link>
+      </div>
+    );
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    if (password.length < 8) {
-      setError("Use a password with at least 8 characters.");
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Use a password with at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (password !== confirm) {
@@ -30,10 +48,9 @@ export function ResetPasswordForm() {
 
     setLoading(true);
     try {
-      const supabase = getSupabaseBrowserClient();
-      const { error: authError } = await supabase.auth.updateUser({ password });
-      if (authError) throw authError;
-      await supabase.auth.signOut();
+      await authClient.resetPassword(token, password);
+      // Every session for the account was revoked; start clean.
+      clearWorkspaceId();
       router.replace("/login?reset=1");
       router.refresh();
     } catch (err) {
@@ -52,10 +69,11 @@ export function ResetPasswordForm() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={MIN_PASSWORD_LENGTH}
+            maxLength={128}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            placeholder="At least 8 characters"
+            placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
           />
         </div>
         <div className="space-y-1.5">
@@ -65,7 +83,8 @@ export function ResetPasswordForm() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={MIN_PASSWORD_LENGTH}
+            maxLength={128}
             value={confirm}
             onChange={(event) => setConfirm(event.target.value)}
             placeholder="Repeat your password"

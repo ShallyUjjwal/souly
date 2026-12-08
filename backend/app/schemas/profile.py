@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 ColumnRole = Literal[
     "likely_identifier",
@@ -72,6 +72,10 @@ class ColumnProfile(BaseModel):
     unique_count: int
     unique_percentage: float
     sample_values: list[Any] = []
+    # Semantic meaning (user override first, then detection). Optional so
+    # profiles stored before migration 0021 still validate.
+    semantic_type: str | None = None
+    semantic_confidence: float | None = None
 
     numeric_statistics: NumericStatistics | None = None
     categorical_statistics: CategoricalStatistics | None = None
@@ -92,6 +96,13 @@ class DataQualityProfile(BaseModel):
     high_null_columns: list[str] = []
     high_cardinality_columns: list[str] = []
     suspected_mixed_type_columns: list[str] = []
+
+    # Heuristic 0-100 score. Optional so profiles stored before this field was
+    # added still validate; new profiles always populate it. It is a summary of
+    # measured quality flags, not a certification or a prediction of business
+    # correctness -- see ProfilingService._quality for the exact formula.
+    quality_score: float | None = Field(default=None, ge=0, le=100)
+    quality_band: Literal["good", "fair", "poor"] | None = None
 
 
 class DatasetProfileSummary(BaseModel):

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
+import { GuestSessionBanner } from "@/components/guest/guest-session-banner";
 import { MobileSidebar, Sidebar } from "./sidebar";
 import { TopBar } from "./top-bar";
 
@@ -11,6 +12,7 @@ const WITHOUT_SHELL = [
   "/register",
   "/forgot-password",
   "/reset-password",
+  "/verify-email",
   "/reports/shared",
 ];
 
@@ -62,6 +64,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <MobileSidebar open={mobileOpen} onClose={() => setMobileOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenuClick={() => setMobileOpen(true)} />
+        <GuestSessionBanner />
         <main className="flex-1 overflow-y-auto" id="main">
           {children}
         </main>

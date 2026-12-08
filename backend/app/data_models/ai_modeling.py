@@ -151,7 +151,7 @@ class AIDataModelingService:
                         {
                             "column": c,
                             "name": c.column_name,
-                            "type": c.detected_type,
+                            "type": c.effective_type,
                             "null_ratio": round(c.null_count / row_count, 3) if row_count else 0.0,
                             "unique_ratio": round(min(c.unique_count / row_count, 1.0), 3) if row_count else 0.0,
                             "samples": [str(v) for v in (c.sample_values or [])][: self._settings.max_sample_values],
@@ -296,7 +296,7 @@ class AIDataModelingService:
         numeric_measures = [
             c
             for c in cols
-            if c.detected_type in ("integer", "float", "numeric")
+            if c.effective_type in ("integer", "float", "numeric")
             and not c.column_name.lower().endswith("_id")
         ]
         own_names = {dataset.name.lower()}
@@ -354,7 +354,7 @@ class AIDataModelingService:
             tgt_col = self._column(tgt, rel.to_column)
             if src_col is None or tgt_col is None:
                 continue
-            if not are_types_compatible(src_col.detected_type, tgt_col.detected_type):
+            if not are_types_compatible(src_col.effective_type, tgt_col.effective_type):
                 continue
 
             key = (str(src.id), rel.from_column, str(tgt.id), rel.to_column)
@@ -414,7 +414,7 @@ class AIDataModelingService:
         tgt_null_rate = tgt_col.null_count / tgt_rows if tgt_rows else 0.0
 
         reasons.append(
-            f"Compatible data types ({src_col.detected_type} / {tgt_col.detected_type})"
+            f"Compatible data types ({src_col.effective_type} / {tgt_col.effective_type})"
         )
         if tgt_unique_ratio >= 0.99:
             reasons.append("The referenced column's values are unique (looks like a key)")
@@ -685,7 +685,7 @@ class AIDataModelingService:
             if col is None:
                 continue
             allowed = plausible.get(s.semantic_type)
-            if allowed is None or col.detected_type not in allowed:
+            if allowed is None or col.effective_type not in allowed:
                 continue
             payload = {
                 "dataset_id": str(dataset.id),
@@ -701,7 +701,7 @@ class AIDataModelingService:
                     payload=payload,
                     ai_confidence=s.confidence,
                     validation_score=0.80,
-                    explanation=f"Column exists and '{s.semantic_type}' is plausible for its detected type ({col.detected_type}).",
+                    explanation=f"Column exists and '{s.semantic_type}' is plausible for its detected type ({col.effective_type}).",
                 )
             )
         return out
@@ -714,7 +714,7 @@ class AIDataModelingService:
             if dataset is None:
                 continue
             col = self._column(dataset, d.column)
-            if col is None or col.detected_type not in ("date", "datetime"):
+            if col is None or col.effective_type not in ("date", "datetime"):
                 continue
             payload = {
                 "dataset_id": str(dataset.id),

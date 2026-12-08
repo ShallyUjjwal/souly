@@ -44,6 +44,7 @@ from app.schemas.analysis import SQLGenerationResult
 from app.schemas.profile import DatasetProfileData
 from app.services.dataset_service import DatasetService
 from app.services.sql_execution_service import SQLExecutionService
+from app.analysis.conformance import check_plan_conformance
 from app.services.sql_validation_service import SQLValidationService, TablePolicy
 from app.utils.errors import SoulyError, ValidationFailedError
 
@@ -176,6 +177,7 @@ class MultiTableAnalysisService:
         plan = await AnalysisPlanner(self._provider).plan(question, anchor_dataset(), combined_profile)
         if plan.needs_clarification or not plan.supported:
             return self._store_unsupported(model, question, plan, join_path, members)
+        plan = self._bind_grouping_tables(plan, members, join_path)
 
         # --- 4) SQL generation with join-aware context -----------------------
         generator = SQLGenerator(self._provider)
@@ -184,7 +186,10 @@ class MultiTableAnalysisService:
             result = await generator.generate(
                 question=question,
                 dataset_context=context,
-                verified_table_name=join_path.tables[0],
+                # The PHYSICAL table name: join_path.tables holds dataset ids, and a
+                # model that was handed an id wrote FROM "<uuid>" (blocked by the
+                # validator) whenever the question needed only one table.
+                verified_table_name=members[uuid.UUID(join_path.tables[0])].dataset.table_name,
                 plan=plan,
             )
         except (Exception,) as exc:  # AI failures -> generation_failed analysis
@@ -261,6 +266,43 @@ class MultiTableAnalysisService:
             self.db.commit()
             self.db.refresh(analysis)
             return analysis
+
+        # Grouping identity: every dimension the question asked for must be
+        # grouped by, from the TABLE it named (a same-named column of another
+        # table does not count). Only grouping constraints are enforced here:
+        # multi-table plans use qualified column names, which the time/filter
+        # string checks of the single-table path cannot interpret.
+        grouping_only = plan.model_copy(
+            update={"constraints": [c for c in plan.constraints if c.kind == "grouping"]}
+        )
+        violations = check_plan_conformance(grouping_only, validation.normalized_sql)
+        if violations:
+            metadata["conformance"] = {"violations": violations}
+            metadata["error"] = {
+                "code": "PLAN_CONFORMANCE_FAILED",
+                "message": (
+                    "The generated query did not include everything this question requires, "
+                    "so it was not run."
+                ),
+            }
+            metadata["clarification_question"] = (
+                "I couldn't confirm that the query groups by what you asked for ("
+                + "; ".join(violations)
+                + "). Could you restate which table's column you want?"
+            )
+            analysis.generated_sql = result.sql
+            analysis.execution_status = "needs_clarification"
+            analysis.result_metadata = metadata
+            self.db.commit()
+            self.db.refresh(analysis)
+            return analysis
+
+        # R15: generated_sql must describe what actually ran. The fanout rewrite
+        # can replace the generated statement, so the executed/normalized SQL is
+        # what gets stored there and the original is preserved separately.
+        if result.sql and validation.normalized_sql != result.sql:
+            metadata["generated_sql"] = result.sql
+        analysis.generated_sql = validation.normalized_sql
 
         try:
             execution_result, execution_meta = SQLExecutionService().execute_multi_table(
@@ -361,6 +403,28 @@ class MultiTableAnalysisService:
             )
         return DatasetProfileData.model_validate(record.profile_data)
 
+    def _bind_grouping_tables(self, plan, members, join_path: JoinPath):
+        """Ties each qualified grouping constraint ("Customers.region") to the
+        PHYSICAL table it names, so conformance can reject SQL that groups by a
+        same-named column of another table, and tells the SQL generator which
+        table's column is required."""
+        physical = {
+            members[uuid.UUID(t)].dataset.name.lower(): members[uuid.UUID(t)].dataset.table_name
+            for t in join_path.tables
+        }
+        bound = []
+        for constraint in plan.constraints:
+            if constraint.kind == "grouping" and constraint.column and "." in constraint.column:
+                display, bare = constraint.column.rsplit(".", 1)
+                table = physical.get(display.lower())
+                if table:
+                    constraint = constraint.model_copy(update={
+                        "table": table,
+                        "description": f"results grouped by {table}.{bare} (the {display} table's {bare} column)",
+                    })
+            bound.append(constraint)
+        return plan.model_copy(update={"constraints": bound})
+
     def _combined_profile(self, members, join_path: JoinPath) -> DatasetProfileData:
         """A synthetic profile across the path's tables, so the planner sees
         every dimension/measure candidate. Column names are qualified
@@ -440,7 +504,13 @@ class MultiTableAnalysisService:
                 .order_by(DataColumn.column_name)
                 .all()
             )
-            lines.extend(f"  - {c.column_name} ({c.detected_type})" for c in cols)
+            lines.extend(f"  - {c.column_name} ({c.effective_type})" for c in cols)
+        if len(join_path.tables) > 1:
+            lines.append(
+                "\nColumn qualification: more than one table is in scope, so ALWAYS qualify every column "
+                "with its table name or alias (for example o.region or customers_table.region). An "
+                "unqualified column that exists in more than one table is rejected."
+            )
         lines.append("\nVerified join conditions (every JOIN must use exactly one of these ON equalities):")
         for step in join_path.steps:
             src = members[uuid.UUID(step.source_dataset_id)].dataset
@@ -531,7 +601,7 @@ class MultiTableAnalysisService:
             for c in self.db.query(DataColumn)
             .filter_by(dataset_id=uuid.UUID(anchor_id))
             .all()
-            if c.column_name.endswith("_id") or c.detected_type == "date"
+            if c.column_name.endswith("_id") or c.effective_type == "date"
         ] or None
         measure_cols = [c for c in plan.metric_columns if c in [x.column_name for x in self.db.query(DataColumn).filter_by(dataset_id=uuid.UUID(anchor_id)).all()]]
         if not measure_cols:
@@ -573,6 +643,9 @@ class MultiTableAnalysisService:
             "plan": plan.model_dump(mode="json"),
             "tables": [members[uuid.UUID(t)].dataset.name for t in join_path.tables],
             "relationships": [s.describe() for s in join_path.steps],
+            # Surface WHY the plan needs clarification (e.g. an ambiguous
+            # same-named column), exactly like the single-table pipeline does.
+            "clarification_question": plan.clarification_question,
         }
         self.db.add(analysis)
         self.db.commit()
@@ -586,17 +659,29 @@ class MultiTableAnalysisService:
             execution_status="generation_failed",
         )
         analysis.analysis_type = plan.analysis_type.value
+        # Preserve the specific AI/provider failure (AI_TIMEOUT, AI_RATE_LIMITED,
+        # AI_INVALID_RESPONSE, AI_RESPONSE_TRUNCATED, ...) instead of flattening
+        # every failure into a generic SQL-generation error -- the user-facing
+        # advice differs (wait vs. rephrase vs. retry).
+        if isinstance(exc, SoulyError):
+            error = {"code": exc.code, "message": exc.message}
+        else:
+            error = {
+                "code": "AI_GENERATION_FAILED",
+                "message": "The AI service could not produce a query for this question right now.",
+            }
         analysis.result_metadata = {
             "scope": "multi_table",
             "data_model_id": str(model.id),
             "plan": plan.model_dump(mode="json"),
             "tables": [members[uuid.UUID(t)].dataset.name for t in join_path.tables],
             "relationships": [s.describe() for s in join_path.steps],
+            "error": error,
         }
         self.db.add(analysis)
         self.db.commit()
         self.db.refresh(analysis)
-        logger.warning("Multi-table SQL generation failed: %s", type(exc).__name__)
+        logger.warning("Multi-table SQL generation failed: %s", error["code"])
         return analysis
 
     # ----------------------------------------------------------- policies

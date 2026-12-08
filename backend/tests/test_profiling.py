@@ -161,6 +161,25 @@ def test_high_null_column_flagged(db_session):
     assert "discount_code" in profile.quality.high_null_columns
 
 
+def test_clean_dataset_gets_full_quality_score(db_session):
+    csv = "id,name\n1,Alice\n2,Bob\n3,Carol\n"
+    dataset = _ingest(db_session, "clean.csv", csv)
+    profile = _profile_of(db_session, dataset)
+
+    assert profile.quality.quality_score == 100.0
+    assert profile.quality.quality_band == "good"
+
+
+def test_quality_score_is_penalized_by_measured_defects(db_session):
+    csv = "a,b\n1,x\n1,x\n1,x\n2,y\n"  # 50% duplicate rows
+    dataset = _ingest(db_session, "penalized.csv", csv)
+    profile = _profile_of(db_session, dataset)
+
+    assert profile.quality.quality_score is not None
+    assert profile.quality.quality_score < 100
+    assert profile.quality.quality_band in {"fair", "poor"}
+
+
 def test_missing_values_total(db_session):
     csv = "a,b\n1,\n,2\n3,4\n"  # 1 null in a, 1 null in b
     dataset = _ingest(db_session, "missing.csv", csv)

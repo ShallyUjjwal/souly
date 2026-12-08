@@ -1,15 +1,16 @@
-"""Users, workspaces, and workspace membership (Phase 4).
+"""Users, workspaces, and workspace membership.
 
-Identity is verified by the auth layer from a Supabase access token. These
-rows are the application's own authorization source of truth: a user may only
-touch resources whose root dataset/data model belongs to a workspace they are
-a member of. A client-supplied user id is never trusted.
+Identity is verified by the application's own authentication layer. These rows
+are the authorization source of truth: a user may only touch resources whose
+root dataset/data model belongs to a workspace they are a member of. A
+client-supplied user id is never trusted.
 """
 
 import uuid
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -31,11 +32,25 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_users_auth_subject", "auth_subject"),
     )
 
-    # Supabase `sub` claim. Null only for the legacy/bootstrap owner row created
-    # by migration 0016; the first login with the matching email binds it.
+    # Historical external subject retained for data-preserving account migration.
+    # It is never read or written by active authentication code.
     auth_subject: Mapped[str | None] = mapped_column(String(255), nullable=True)
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Null means this account predates application-owned passwords. It must set
+    # one through the email reset flow before password login can succeed.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    password_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Null until the owner proves control of the address (verification link or
+    # a completed emailed password reset). Existing accounts start unverified.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true"), default=True
+    )
 
     memberships: Mapped[list["WorkspaceMember"]] = relationship(
         "WorkspaceMember",

@@ -11,7 +11,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai.provider import get_ai_provider, get_optional_ai_provider
+from app.ai.provider import AITimeoutError, get_ai_provider, get_optional_ai_provider
 from app.dependencies import get_db
 from app.insights.schemas import AIInsightResponse
 from app.main import app
@@ -261,6 +261,43 @@ def test_add_analysis_backed_block_embeds_brief(api, dataset_with_analyses):
     assert block["analysis"]["result"]["rows"][0]["total_revenue"] == "500"
 
 
+def test_prepare_summary_route_materializes_verified_summary(api, dataset_with_analyses):
+    dataset, (analysis_id, _) = dataset_with_analyses
+    report = _create_report(api, dataset.id)
+    res = api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "kpi", "analysis_id": analysis_id},
+    )
+    assert res.status_code == 201, res.text
+    block = [b for b in res.json()["blocks"] if b["analysis_id"] == analysis_id][0]
+
+    res = api.post(
+        f"/reports/{report['id']}/blocks/{block['id']}/prepare-summary",
+        json={"analysis_id": analysis_id},
+    )
+    assert res.status_code == 200, res.text
+    prepared = res.json()["block"]
+    assert prepared["id"] == block["id"]
+    assert prepared["content"]["summary_text"]
+    assert prepared["evidence"]
+
+    # Persisted presentation fields must survive a fresh report read.
+    reloaded = next(
+        b for b in api.get(f"/reports/{report['id']}").json()["blocks"] if b["id"] == block["id"]
+    )
+    assert reloaded["summary"] == prepared["summary"]
+    assert reloaded["summary_source_analysis_id"] == analysis_id
+    assert reloaded["key_observation"] == prepared["key_observation"]
+    assert reloaded["evidence"] == prepared["evidence"]
+
+    other_report = _create_report(api, dataset.id, name="Other")
+    res = api.post(
+        f"/reports/{other_report['id']}/blocks/{block['id']}/prepare-summary",
+        json={"analysis_id": analysis_id},
+    )
+    assert res.status_code == 404
+
+
 def test_add_block_with_unrelated_analysis_rejected(api, db_session, dataset_with_analyses):
     dataset, (analysis_id, _) = dataset_with_analyses
     other = DatasetIngestionService(db_session).ingest("other.csv", b"x\n1\n2\n")
@@ -486,6 +523,119 @@ def test_generate_summary_ai_unavailable_falls_back(api, dataset_with_analyses):
     res = api.post(f"/reports/{report['id']}/generate-summary", json={})
     assert res.status_code == 200, res.text  # fallback, not an error
     assert res.json()["summary"]
+
+
+def test_generate_summary_evidence_is_order_independent(api, dataset_with_analyses):
+    """Regression: fallback evidence used to depend on database row order and
+    could drop a verified total when another analysis' facts filled the cap."""
+    from app.ai.provider import AITimeoutError
+
+    dataset, (a1, a2) = dataset_with_analyses
+    report = _create_report(api, dataset.id)
+    # Deliberately add the two analyses in the opposite creation order.
+    for aid in (a2, a1):
+        api.post(f"/reports/{report['id']}/blocks", json={"block_type": "kpi", "analysis_id": aid})
+
+    class TimeoutProvider(FakeAIProvider):
+        async def generate_structured_output(self, *, system_prompt, user_prompt, response_model):
+            from app.reports.ai_summary import AISummarySuggestion
+
+            if response_model is AISummarySuggestion:
+                raise AITimeoutError()
+            return await super().generate_structured_output(
+                system_prompt=system_prompt, user_prompt=user_prompt, response_model=response_model
+            )
+
+    _override_ai(lambda: TimeoutProvider())
+    first = api.post(f"/reports/{report['id']}/generate-summary", json={}).json()["summary"]
+    second = api.post(f"/reports/{report['id']}/generate-summary", json={}).json()["summary"]
+    _override_ai(lambda: _AI_HOLDER["ai"])
+
+    assert first == second
+    assert "500" in first  # verified total from the first analysis
+    assert "South" in first  # verified top region from the second analysis
+
+
+class _TimeoutSummaryProvider(FakeAIProvider):
+    async def generate_structured_output(self, *, system_prompt, user_prompt, response_model):
+        from app.reports.ai_summary import AISummarySuggestion
+
+        if response_model is AISummarySuggestion:
+            raise AITimeoutError()
+        return await super().generate_structured_output(
+            system_prompt=system_prompt, user_prompt=user_prompt, response_model=response_model
+        )
+
+
+def test_generate_summary_replaces_and_places_summary_at_report_start(api, dataset_with_analyses):
+    dataset, (a1, _) = dataset_with_analyses
+    report = _create_report(api, dataset.id)
+    section = _add_section(api, report["id"])
+    api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "kpi", "analysis_id": a1, "section_id": section["id"]},
+    )
+    # A pre-existing report-start block must remain after the summary.
+    api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "text", "content": {"body": "Methodology", "variant": "paragraph"}},
+    )
+
+    _override_ai(lambda: _TimeoutSummaryProvider())
+    first = api.post(
+        f"/reports/{report['id']}/generate-summary", json={"section_id": section["id"]}
+    )
+    second = api.post(
+        f"/reports/{report['id']}/generate-summary", json={"section_id": section["id"]}
+    )
+    _override_ai(lambda: _AI_HOLDER["ai"])
+
+    assert first.status_code == 200 and second.status_code == 200
+    first_block_id = first.json()["block_id"]
+    assert second.json()["block_id"] == first_block_id
+
+    detail = api.get(f"/reports/{report['id']}").json()
+    summaries = [
+        b for b in detail["blocks"]
+        if b["block_type"] == "text" and (b.get("content") or {}).get("variant") == "executive_summary"
+    ]
+    assert len(summaries) == 1
+    summary_block = summaries[0]
+    assert summary_block["id"] == first_block_id
+    assert summary_block["section_id"] is None
+    assert summary_block["position"] == 0
+
+    top_group = [b for b in detail["blocks"] if b["section_id"] is None]
+    assert top_group[0]["id"] == summary_block["id"]
+    assert [b["content"].get("body") for b in top_group[1:] if b["block_type"] == "text"] == ["Methodology"]
+    assert any(b["analysis_id"] == a1 and b["section_id"] == section["id"] for b in detail["blocks"])
+
+
+def test_duplicate_analysis_reference_does_not_double_summary_or_kpi_count(
+    api, dataset_with_analyses
+):
+    dataset, (analysis_id, _) = dataset_with_analyses
+    report = _create_report(api, dataset.id)
+    single = api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "kpi", "analysis_id": analysis_id},
+    )
+    assert single.status_code == 201
+    single_detail = api.get(f"/reports/{report['id']}").json()
+
+    duplicate = api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "chart", "analysis_id": analysis_id},
+    )
+    assert duplicate.status_code == 201
+    duplicate_detail = api.get(f"/reports/{report['id']}").json()
+
+    # Both legitimate block references remain, but presentation aggregates
+    # count the underlying analysis once.
+    assert len(duplicate_detail["blocks"]) == 2
+    assert duplicate_detail["kpi_verified_value_count"] == single_detail["kpi_verified_value_count"]
+    assert duplicate_detail["kpi_source_analysis_ids"] == single_detail["kpi_source_analysis_ids"]
+    assert duplicate_detail["executive_summary"] == single_detail["executive_summary"]
 
 
 def test_generate_summary_on_empty_report_rejected(api, dataset_with_analyses):

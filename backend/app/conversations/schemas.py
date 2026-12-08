@@ -79,6 +79,7 @@ class AnalysisBrief(BaseModel):
     /analysis/query response's analytical core (minus request-level fields)."""
 
     analysis_id: uuid.UUID
+    dataset_name: str | None = None
     status: str
     question: str
     analysis_type: str | None = None

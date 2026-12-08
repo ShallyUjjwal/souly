@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.ai.provider import get_ai_provider, get_optional_ai_provider
 from app.auth import current_auth
-from app.authorization import current_workspace_id, require_workspace_access
+from app.authorization import (
+    current_workspace_id,
+    is_guest_principal,
+    require_account,
+    require_workspace_access,
+)
 
 from app.data_models.ai_schemas import (
     ApplyModelRequest,
@@ -62,6 +67,7 @@ _MAX_PREVIEW_LIMIT = 100
 
 @router.post("", response_model=DataModelDetail, status_code=201)
 def create_model(payload: DataModelCreate, db: Session = Depends(get_db)) -> DataModelDetail:
+    require_account("Data models")
     service = DataModelService(db)
     model = service.create_model(
         payload,
@@ -73,6 +79,8 @@ def create_model(payload: DataModelCreate, db: Session = Depends(get_db)) -> Dat
 
 @router.get("", response_model=DataModelListResponse)
 def list_models(db: Session = Depends(get_db)) -> DataModelListResponse:
+    if is_guest_principal():
+        return DataModelListResponse(data_models=[])
     return DataModelListResponse(
         data_models=DataModelService(db).list_models(current_workspace_id())
     )
@@ -352,4 +360,8 @@ async def analyze_model(
     analysis = await MultiTableAnalysisService(db, provider).analyze_model_question(
         model, payload.question, dataset_id=payload.dataset_id
     )
-    return AnalysisResponseService().build(analysis, analysis.dataset_id)
+    return AnalysisResponseService().build(
+        analysis,
+        analysis.dataset_id,
+        dataset_name=analysis.dataset.name if analysis.dataset else None,
+    )

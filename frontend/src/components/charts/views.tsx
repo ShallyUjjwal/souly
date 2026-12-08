@@ -1,7 +1,7 @@
 "use client";
 
 import type { AnalysisResultData, ResultColumn } from "@/lib/types";
-import { formatResultValue, formatAxisValue } from "@/lib/format";
+import { formatDateAxisLabels, formatResultValue, formatAxisValue } from "@/lib/format";
 import { formatInteger } from "@/lib/format";
 import {
   Bar,
@@ -40,8 +40,14 @@ function toRows(result: AnalysisResultData): Record<string, unknown>[] {
   return result.rows as Record<string, unknown>[];
 }
 
+// Result columns report whole numbers as "integer" (COUNT, integer sums) and
+// decimals as "numeric"; both are chartable measures.
+function isNumericColumn(c: ResultColumn): boolean {
+  return c.type === "numeric" || c.type === "integer";
+}
+
 function firstNumeric(result: AnalysisResultData): ResultColumn | undefined {
-  return result.columns.find((c) => c.type === "numeric");
+  return result.columns.find((c) => isNumericColumn(c));
 }
 
 function firstString(result: AnalysisResultData): ResultColumn | undefined {
@@ -49,7 +55,20 @@ function firstString(result: AnalysisResultData): ResultColumn | undefined {
 }
 
 function firstDate(result: AnalysisResultData): ResultColumn | undefined {
-  return result.columns.find((c) => c.type === "date");
+  return result.columns.find((c) => c.type === "date" || c.type === "datetime");
+}
+
+function isDateColumn(column: ResultColumn): boolean {
+  return column.type === "date" || column.type === "datetime";
+}
+
+function dateAxisLabels(
+  result: AnalysisResultData,
+  column: ResultColumn,
+): string[] {
+  return formatDateAxisLabels(
+    result.rows.map((row) => row[column.name] as string | number),
+  );
 }
 
 export interface ChartViewProps {
@@ -74,8 +93,11 @@ export function BarChartView({ result }: ChartViewProps) {
   const value = firstNumeric(result);
   if (!category || !value) return <DataTable columns={result.columns} rows={result.rows} emptyMessage="No chartable columns were found — showing the result table instead." />;
 
-  const data = toRows(result).map((row) => ({
-    name: formatAxisValue(row[category.name] as string | number),
+  const labels = isDateColumn(category) ? dateAxisLabels(result, category) : null;
+  const data = toRows(result).map((row, index) => ({
+    name: labels
+      ? labels[index]
+      : formatAxisValue(row[category.name] as string | number),
     value: Number(row[value.name]),
   }));
 
@@ -98,9 +120,12 @@ export function HorizontalBarChartView({ result }: ChartViewProps) {
   const value = firstNumeric(result);
   if (!category || !value) return <DataTable columns={result.columns} rows={result.rows} emptyMessage="No chartable columns were found — showing the result table instead." />;
 
+  const labels = isDateColumn(category) ? dateAxisLabels(result, category) : null;
   const data = toRows(result)
-    .map((row) => ({
-      name: formatAxisValue(row[category.name] as string | number),
+    .map((row, index) => ({
+      name: labels
+        ? labels[index]
+        : formatAxisValue(row[category.name] as string | number),
       value: Number(row[value.name]),
     }))
     .reverse(); // Recharts horizontal bars render bottom-up.
@@ -126,8 +151,11 @@ export function LineChartView({ result }: ChartViewProps) {
   const xCol = date ?? category;
   if (!xCol || !value) return <DataTable columns={result.columns} rows={result.rows} emptyMessage="No chartable columns were found — showing the result table instead." />;
 
-  const data = toRows(result).map((row) => ({
-    name: formatAxisValue(row[xCol.name] as string | number),
+  const labels = isDateColumn(xCol) ? dateAxisLabels(result, xCol) : null;
+  const data = toRows(result).map((row, index) => ({
+    name: labels
+      ? labels[index]
+      : formatAxisValue(row[xCol.name] as string | number),
     value: Number(row[value.name]),
   }));
 
@@ -160,8 +188,11 @@ export function AreaChartView({ result }: ChartViewProps) {
   const xCol = date ?? category;
   if (!xCol || !value) return <DataTable columns={result.columns} rows={result.rows} emptyMessage="No chartable columns were found — showing the result table instead." />;
 
-  const data = toRows(result).map((row) => ({
-    name: formatAxisValue(row[xCol.name] as string | number),
+  const labels = isDateColumn(xCol) ? dateAxisLabels(result, xCol) : null;
+  const data = toRows(result).map((row, index) => ({
+    name: labels
+      ? labels[index]
+      : formatAxisValue(row[xCol.name] as string | number),
     value: Number(row[value.name]),
   }));
 
@@ -225,7 +256,7 @@ export function PieChartView({
 
 // -------------------------------------------------------------- Scatter
 export function ScatterChartView({ result }: ChartViewProps) {
-  const numerics = result.columns.filter((c) => c.type === "numeric");
+  const numerics = result.columns.filter((c) => isNumericColumn(c));
   if (numerics.length < 2) return <DataTable columns={result.columns} rows={result.rows} emptyMessage="No chartable columns were found — showing the result table instead." />;
   const [x, y] = numerics;
 

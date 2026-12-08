@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+tests/
+storage/uploads/
+storage/exports/
+.env
+.env.*
+!.env.example
+*.log
+.git/

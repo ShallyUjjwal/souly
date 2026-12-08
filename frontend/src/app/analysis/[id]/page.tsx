@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
   ChevronDown,
+  Download,
   FileText,
   LayoutGrid,
   RotateCcw,
@@ -15,10 +16,11 @@ import { AddToBoardDialog } from "@/components/dashboards/dashboard-components";
 import { AddToReportDialog } from "@/components/reports/report-components";
 import { Button as UIButton } from "@/components/ui/button";
 import { Button } from "@/components/ui/button";
-import { api, getCachedAnalysis } from "@/lib/api";
+import { api, ApiError, getCachedAnalysis } from "@/lib/api";
 import { executedSql, type CachedAnalysis, type VisualizationType } from "@/lib/types";
 import { formatInteger } from "@/lib/format";
 import { AnalysisStatusBadge } from "@/components/analyst/analysis-status";
+import { FRIENDLY_ANALYSIS_ERRORS } from "@/lib/api";
 import { SuggestedQuestions } from "@/components/analyst/suggested-questions";
 import { VisualizationRenderer, derivedVisualizationType } from "@/components/charts/renderer";
 import { ChartContainer } from "@/components/charts/chart-container";
@@ -28,6 +30,7 @@ import {
   flattenInsights,
 } from "@/components/insights/insight-components";
 import { EvidencePanel } from "@/components/evidence/evidence-panel";
+import { ReviewPanel } from "@/components/reviews/review-panel";
 import { DataTable } from "@/components/ui/data-table";
 import { MetricCard } from "@/components/ui/metric-card";
 import { SQLPanel } from "@/components/ui/sql-panel";
@@ -53,8 +56,11 @@ export default function AnalysisPage() {
   const [submittedFollowUp, setSubmittedFollowUp] = React.useState<string | null>(null);
   const [clarifyDraft, setClarifyDraft] = React.useState("");
   const [clarifying, setClarifying] = React.useState(false);
+  const [clarifyError, setClarifyError] = React.useState<string | null>(null);
   const [boardDialogOpen, setBoardDialogOpen] = React.useState(false);
   const [reportDialogOpen, setReportDialogOpen] = React.useState(false);
+  const [exporting, setExporting] = React.useState<"csv" | "xlsx" | null>(null);
+  const [exportError, setExportError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     let alive = true;
@@ -102,17 +108,50 @@ export default function AnalysisPage() {
     }
   }
 
+  async function handleExport(format: "csv" | "xlsx") {
+    if (!analysis || exporting) return;
+    setExporting(format);
+    setExportError(null);
+    try {
+      const blob = await api.downloadAnalysisExport(analysis.analysis_id, format);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `souly-analysis-${analysis.analysis_id}.${format}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportError(
+        error instanceof ApiError
+          ? error.friendlyMessage
+          : "The export couldn't be downloaded. Please try again.",
+      );
+    } finally {
+      setExporting(null);
+    }
+  }
+
   async function handleClarifySubmit() {
     if (!analysis?.dataset_id || !clarifyDraft.trim() || clarifying) return;
     setClarifying(true);
+    setClarifyError(null);
     try {
       const next = await api.queryAnalysis(
         analysis.dataset_id,
         clarifyDraft.trim(),
       );
       router.push(`/analysis/${next.analysis_id}`);
-    } catch {
+    } catch (error) {
+      // Never swallow this: the user must know the answer wasn't submitted,
+      // and their typed answer stays in the textarea so nothing is lost.
       setClarifying(false);
+      setClarifyError(
+        error instanceof ApiError
+          ? error.friendlyMessage
+          : "The analysis couldn't be started. Check your connection and try again.",
+      );
     }
   }
 
@@ -180,6 +219,16 @@ export default function AnalysisPage() {
     analysis.status === "execution_failed" ||
     analysis.status === "generation_failed";
 
+  function friendlyAnalysisError(fallback: string): string {
+    const err = analysis?.error;
+    if (!err) return fallback;
+    // Reuse the same friendly-message mapping the transport layer uses for API
+    // errors, so an analysis returned with HTTP 201 and a 201-style error block
+    // renders the same vetted text as a transport error would.
+    const mapped = FRIENDLY_ANALYSIS_ERRORS[err.code];
+    return mapped ?? fallback;
+  }
+
   // ------------------------------------------------------ clarification state
   if (analysis.status === "needs_clarification" && analysis.clarification_question) {
     return (
@@ -207,6 +256,11 @@ export default function AnalysisPage() {
               placeholder="Answer in your own words — Souly will re-run the analysis…"
               className="mt-1.5 w-full resize-none rounded-control border border-border bg-surface p-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-subtle-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
             />
+            {clarifyError ? (
+              <p role="alert" className="mt-2 text-sm text-destructive">
+                {clarifyError}
+              </p>
+            ) : null}
             <div className="mt-3 flex items-center gap-2">
               <Button
                 onClick={() => void handleClarifySubmit()}
@@ -235,8 +289,9 @@ export default function AnalysisPage() {
           </div>
           <h1 className="mt-3 text-section font-semibold">Souly could not answer this yet</h1>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-            {analysis.error?.message ??
-              "This question could not be completed against this dataset. Souly only reports what it can verify from your data."}
+            {friendlyAnalysisError(
+              "This question could not be completed against this dataset. Souly only reports what it can verify from your data.",
+            )}
           </p>
           <p className="mt-4 rounded-control bg-surface-muted px-4 py-2 text-sm text-muted-foreground">
             “{analysis.question}”
@@ -308,6 +363,15 @@ export default function AnalysisPage() {
         ]}
       />
 
+      {exportError ? (
+        <div
+          role="alert"
+          className="mt-4 rounded-control border border-destructive/30 bg-destructive-muted/40 px-4 py-2.5 text-xs text-destructive"
+        >
+          {exportError}
+        </div>
+      ) : null}
+
       {loadError ? (
         <div
           role="alert"
@@ -358,6 +422,26 @@ export default function AnalysisPage() {
                 <UIButton variant="outline" size="sm" onClick={() => setReportDialogOpen(true)}>
                   <FileText aria-hidden />
                   Add to Report
+                </UIButton>
+                <UIButton
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleExport("csv")}
+                  loading={exporting === "csv"}
+                  disabled={exporting !== null}
+                >
+                  <Download aria-hidden />
+                  CSV
+                </UIButton>
+                <UIButton
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleExport("xlsx")}
+                  loading={exporting === "xlsx"}
+                  disabled={exporting !== null}
+                >
+                  <Download aria-hidden />
+                  Excel
                 </UIButton>
               </>
             ) : null}
@@ -515,12 +599,18 @@ export default function AnalysisPage() {
           {analysis.metadata && analysis.metadata.warnings.length > 0 ? (
             <LimitationCard message={analysis.metadata.warnings.join(" ")} />
           ) : null}
+          {analysis.status === "completed" ? (
+            <ReviewPanel analysisId={analysis.analysis_id} analysis={analysis} />
+          ) : null}
         </div>
 
         {/* Right rail: evidence */}
         <aside className="lg:col-span-1">
           <div className="lg:sticky lg:top-20">
-            <EvidencePanel analysis={analysis} />
+            <EvidencePanel
+              analysis={analysis}
+              datasetName={analysis.evidence?.dataset_name ?? undefined}
+            />
             {analysis.metadata ? (
               <p className="mt-3 px-1 text-[11px] leading-5 text-subtle-foreground">
                 {formatInteger(analysis.metadata.row_count)} rows in the executed

@@ -176,6 +176,53 @@ describe("AI Report Assistant", () => {
     expect(screen.getByText("unsupported")).toBeInTheDocument();
   });
 
+  it("does not offer Apply for a suggestion with unsupported claims", async () => {
+    apiMock.aiExecutiveSummary.mockResolvedValue(
+      textAction({
+        result: {
+          text: "Revenue reached 12.4M.",
+          claims: [{ text: "Revenue reached 12.4M.", status: "unsupported" }],
+          supported: false,
+        },
+      }),
+    );
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: /create executive summary/i }));
+    const apply = await screen.findByRole("button", { name: /^Apply$/i });
+    expect(apply).toBeDisabled();
+    expect(screen.getByText(/can't be applied/i)).toBeInTheDocument();
+    fireEvent.click(apply);
+    expect(apiMock.applyReportAIAction).not.toHaveBeenCalled();
+    // Dismiss stays available.
+    expect(screen.getByRole("button", { name: /dismiss/i })).toBeEnabled();
+  });
+
+  it("does not offer Apply for a rewrite that changes numbers", async () => {
+    apiMock.aiRewriteReport.mockResolvedValue(
+      textAction({
+        action_type: "rewrite",
+        result: {
+          audience: "simple",
+          changes: [
+            {
+              target: "b-2",
+              before: "North generated 700 of revenue.",
+              after: "North brought in 999.",
+              numbers_preserved: false,
+              claims: [],
+            },
+          ],
+          all_numbers_preserved: false,
+        },
+      }),
+    );
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: /rewrite report text/i }));
+    const apply = await screen.findByRole("button", { name: /^Apply$/i });
+    expect(apply).toBeDisabled();
+    expect(screen.getByText(/changes numbers/i)).toBeInTheDocument();
+  });
+
   it("applies a suggestion and updates the report", async () => {
     apiMock.aiExecutiveSummary.mockResolvedValue(textAction());
     apiMock.applyReportAIAction.mockResolvedValue({

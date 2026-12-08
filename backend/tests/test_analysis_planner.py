@@ -114,6 +114,34 @@ def test_ranking_ascending_for_lowest(planner, sales_profile):
     assert plan.sort_direction == "asc"
 
 
+def test_ranking_uses_named_categorical_column_not_first_dimension(planner):
+    """Live QA regression: in a small dataset `product` profiled as
+    "categorical" (not likely_dimension) and the planner silently grouped
+    by `month`, answering a different question."""
+    profile = _profile([
+        _col("month", "string", "likely_dimension", unique_count=2),
+        _col("product", "string", "categorical", unique_count=3),
+        _col("region", "string", "categorical", unique_count=3),
+        _col("revenue", "integer", "likely_measure"),
+        _col("orders", "integer", "likely_measure"),
+    ])
+    plan = planner.plan_deterministic("Which product has the highest revenue?", profile)
+    assert plan is not None
+    assert plan.group_by_columns == ["product"]
+    assert plan.metric_columns == ["revenue"]
+
+
+def test_ranking_never_substitutes_when_named_column_is_not_groupable(planner):
+    profile = _profile([
+        _col("month", "string", "likely_dimension", unique_count=2),
+        _col("customer_note", "string", "text", unique_count=900),
+        _col("revenue", "integer", "likely_measure"),
+    ])
+    # Names a real column the deterministic path can't group by: defer to the
+    # AI planner (None) instead of quietly answering "by month".
+    assert planner.plan_deterministic("Which customer note has the highest revenue?", profile) is None
+
+
 def test_ranking_top_n_extracted(planner, sales_profile):
     plan = planner.plan_deterministic("Which are the top 5 products by revenue?", sales_profile)
     assert plan.analysis_type == AnalysisType.RANKING
@@ -275,16 +303,18 @@ async def test_ai_assisted_fallback_for_unclassifiable_question(sales_profile):
 
 
 @pytest.mark.asyncio
-async def test_ai_provider_failure_during_planning_yields_clarification_not_exception(sales_profile):
+async def test_ai_provider_failure_during_planning_preserves_error_classification(sales_profile):
     from app.ai.provider import AITimeoutError
 
     fake_provider = _FakePlannerProvider(exception=AITimeoutError())
     planner = AnalysisPlanner(provider=fake_provider)
     dataset = FakeDataset()
 
-    plan = await planner.plan("Some totally unclassifiable free-form question here", dataset, sales_profile)
-    assert plan.needs_clarification is True
-    assert plan.supported is False
+    # A provider outage must not be disguised as a user clarification: the
+    # classified AI error propagates so the caller can record it precisely.
+    with pytest.raises(AITimeoutError) as info:
+        await planner.plan("Some totally unclassifiable free-form question here", dataset, sales_profile)
+    assert info.value.code == "AI_TIMEOUT"
 
 
 @pytest.mark.asyncio

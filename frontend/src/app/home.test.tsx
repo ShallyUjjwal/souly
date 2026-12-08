@@ -5,6 +5,7 @@ const pushMock = vi.fn();
 const apiMock = vi.hoisted(() => ({
   listDatasets: vi.fn(),
   listReports: vi.fn(),
+  listDashboards: vi.fn(),
   listRecentAnalyses: vi.fn(),
   getAnalysis: vi.fn(),
   getMe: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api", () => ({
   api: apiMock,
+  getCachedAnalysis: vi.fn(() => undefined),
   ApiError: class ApiError extends Error {
     status = 500;
     code = "INTERNAL_SERVER_ERROR";
@@ -82,6 +84,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   apiMock.listDatasets.mockResolvedValue([dataset()]);
   apiMock.listReports.mockResolvedValue([report()]);
+  apiMock.listDashboards.mockResolvedValue([]);
   apiMock.listRecentAnalyses.mockResolvedValue([
     {
       analysis_id: "an-1",
@@ -127,6 +130,7 @@ describe("Home dashboard", () => {
   it("explains the next step when the workspace is empty", async () => {
     apiMock.listDatasets.mockResolvedValue([]);
     apiMock.listReports.mockResolvedValue([]);
+    apiMock.listDashboards.mockResolvedValue([]);
     apiMock.listRecentAnalyses.mockResolvedValue([]);
     apiMock.getMe.mockResolvedValue({
       authenticated: false,

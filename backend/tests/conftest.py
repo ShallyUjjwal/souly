@@ -14,6 +14,10 @@ if os.environ.get("SOULY_LIVE_AI") != "1":
     os.environ["AI_PROVIDER"] = "openai_compatible"
     for _ai_var in ("AI_API_KEY", "AI_BASE_URL", "AI_MODEL", "GEMINI_API_KEY"):
         os.environ[_ai_var] = ""
+    # Same hermeticity for tracing: otherwise mock-provider tests would send
+    # synthetic observations into the real Langfuse project configured in .env.
+    for _langfuse_var in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        os.environ[_langfuse_var] = ""
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -68,11 +72,19 @@ def db_engine():
 
 
 _TABLES_IN_DELETE_ORDER = [
+    # Guest access (Phase 1D): children of guest_transfers first, then the
+    # sessions that datasets reference. Listed explicitly so the reset does not
+    # rely on TRUNCATE ... CASCADE discovering the guest ownership FK.
+    "guest_transfer_items",
+    "guest_transfers",
+    "guest_access_audit",
+    "guest_sessions",
     # Phase 25: investigation steps cascade from investigations
     "investigation_steps",
     "investigations",
     "conversation_messages",
     "conversations",
+    "human_evaluations",
     "analyses",
     "data_columns",
     "dataset_profiles",
@@ -97,12 +109,14 @@ _TABLES_IN_DELETE_ORDER = [
     "report_ai_actions",
     "reports",
     "datasets",
+    # Application auth children, then their sessions, then users.
+    "auth_refresh_tokens",
+    "auth_password_resets",
+    "auth_sessions",
     "workspace_members",
     "users",
     "workspaces",
 ]
-
-
 def _reset_database(engine) -> None:
     """Truncate every app table (and drop every dynamic dataset data table)
     between tests. REQUIRED for correctness here: ingestion materializes real
@@ -161,6 +175,11 @@ def client(db_session):
     def _override_get_db():
         yield db_session
 
+    # Auth rate-limit buckets are in-process; never let one test's attempts
+    # throttle the next test's sign-ins.
+    from app.auth_rate_limit import reset_auth_rate_limits
+
+    reset_auth_rate_limits()
     app.dependency_overrides[get_db] = _override_get_db
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client

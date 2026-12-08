@@ -3,13 +3,20 @@
 import * as React from "react";
 import Link from "next/link";
 import {
-  ArrowLeftRight,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  GripVertical,
   LayoutGrid,
   Loader2,
   Minus,
+  Pencil,
   Plus,
+  Sparkles,
   Table2,
   Trash2,
 } from "lucide-react";
@@ -17,6 +24,8 @@ import type {
   DashboardItemDetail,
   DashboardItemType,
   DashboardSummary,
+  DashboardWidgetSpec,
+  DashboardWidgetType,
 } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatCompact } from "@/lib/format";
@@ -80,9 +89,26 @@ function VerifiedBadge({ item }: { item: DashboardItemDetail }) {
   );
 }
 
+function widgetSpec(item: DashboardItemDetail): DashboardWidgetSpec | undefined {
+  const widget = item.configuration?.widget;
+  return widget && typeof widget === "object" ? widget : undefined;
+}
+
+const WIDGET_CHART_TYPES: Partial<Record<DashboardWidgetType, "line" | "bar" | "pie" | "donut" | "area">> = {
+  line: "line",
+  bar: "bar",
+  pie: "pie",
+  donut: "donut",
+  area: "area",
+};
+
 function ItemBody({ item }: { item: DashboardItemDetail }) {
   const brief = item.analysis;
   const result = brief.result;
+  const spec = widgetSpec(item);
+  const widgetType = spec?.widget_type;
+  const isKpi = widgetType === "kpi" || (!widgetType && item.item_type === "kpi");
+  const isTable = widgetType === "table" || (!widgetType && item.item_type === "table");
 
   if (item.item_type === "insight") {
     const insights = flattenInsights(brief.insights);
@@ -100,7 +126,7 @@ function ItemBody({ item }: { item: DashboardItemDetail }) {
     );
   }
 
-  if (item.item_type === "kpi") {
+  if (isKpi) {
     // Presentation-only: read the value from the verified result; never recompute.
     const numeric = result.columns.find((c) => c.type === "numeric" || c.type === "integer");
     const raw = numeric ? result.rows[0]?.[numeric.name] : null;
@@ -121,7 +147,7 @@ function ItemBody({ item }: { item: DashboardItemDetail }) {
     );
   }
 
-  if (item.item_type === "table") {
+  if (isTable) {
     return (
       <div className="h-full overflow-auto">
         <DataTable
@@ -138,9 +164,16 @@ function ItemBody({ item }: { item: DashboardItemDetail }) {
     );
   }
 
-  // chart (default): use the backend's recommendation, shape-based fallback,
-  // and a table fallback for anything the renderer doesn't support.
-  const vizType = brief.visualization?.primary.type ?? derivedVisualizationType(result);
+  // The saved widget specification owns the chart type. The backend's
+  // recommendation is only used for legacy, spec-less cards.
+  const vizType =
+    (widgetType === "bar" && spec?.chart_configuration?.orientation === "horizontal"
+      ? "horizontal_bar"
+      : widgetType
+        ? WIDGET_CHART_TYPES[widgetType]
+        : undefined) ??
+    brief.visualization?.primary.type ??
+    derivedVisualizationType(result);
   return (
     <ChartContainer
       title={undefined}
@@ -159,23 +192,63 @@ export interface BoardItemProps {
   onMove?: (item: DashboardItemDetail, dx: number, dy: number) => void;
   onResize?: (item: DashboardItemDetail, dw: number, dh: number) => void;
   onRemove?: (item: DashboardItemDetail) => void;
+  onEdit?: (item: DashboardItemDetail) => void;
+  onDuplicate?: (item: DashboardItemDetail) => void;
+  onDragStart?: (event: React.DragEvent<HTMLDivElement>, item: DashboardItemDetail) => void;
+  onDrop?: (event: React.DragEvent<HTMLDivElement>, item: DashboardItemDetail) => void;
+  onDragEnd?: () => void;
+  dragging?: boolean;
 }
 
-export function BoardItem({ item, editMode, onMove, onResize, onRemove }: BoardItemProps) {
-  const gridStyle: React.CSSProperties = {
-    gridColumn: `${item.position_x + 1} / span ${item.width}`,
-    gridRow: `${item.position_y + 1} / span ${item.height}`,
-  };
+export function BoardItem({
+  item,
+  editMode,
+  onMove,
+  onResize,
+  onRemove,
+  onEdit,
+  onDuplicate,
+  onDragStart,
+  onDrop,
+  onDragEnd,
+  dragging,
+}: BoardItemProps) {
+  const spec = widgetSpec(item);
+  const style = {
+    "--grid-x": item.position_x,
+    "--grid-y": item.position_y,
+    "--grid-w": item.width,
+    "--grid-h": item.height,
+  } as React.CSSProperties;
 
   return (
-    <div style={gridStyle} className="min-w-0">
+    <div
+      style={style}
+      className={cn("dashboard-item min-w-0", dragging && "opacity-50")}
+      draggable={editMode && Boolean(onDragStart)}
+      onDragStart={(event) => onDragStart?.(event, item)}
+      onDragOver={(event) => {
+        if (onDrop) event.preventDefault();
+      }}
+      onDrop={(event) => onDrop?.(event, item)}
+      onDragEnd={onDragEnd}
+      data-widget-id={item.id}
+    >
       <Card className="flex h-full flex-col overflow-hidden">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium">{item.title ?? item.analysis.question}</p>
-            <VerifiedBadge item={item} />
+          <div className="flex min-w-0 items-start gap-1.5">
+            {editMode ? (
+              <GripVertical
+                className="mt-0.5 size-3.5 shrink-0 cursor-grab text-subtle-foreground"
+                aria-hidden
+              />
+            ) : null}
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium">{item.title ?? item.analysis.question}</p>
+              <VerifiedBadge item={item} />
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
             {editMode ? (
               <>
                 <button
@@ -185,7 +258,16 @@ export function BoardItem({ item, editMode, onMove, onResize, onRemove }: BoardI
                   onClick={() => onMove?.(item, -1, 0)}
                   className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground disabled:opacity-40"
                 >
-                  <ArrowLeftRight className="size-3.5 rotate-90" aria-hidden />
+                  <ChevronLeft className="size-3.5" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move item right"
+                  disabled={item.position_x + item.width >= 12}
+                  onClick={() => onMove?.(item, 1, 0)}
+                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <ChevronRight className="size-3.5" aria-hidden />
                 </button>
                 <button
                   type="button"
@@ -194,7 +276,15 @@ export function BoardItem({ item, editMode, onMove, onResize, onRemove }: BoardI
                   onClick={() => onMove?.(item, 0, -1)}
                   className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground disabled:opacity-40"
                 >
-                  <ArrowLeftRight className="size-3.5" aria-hidden />
+                  <ChevronUp className="size-3.5" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move item down"
+                  onClick={() => onMove?.(item, 0, 1)}
+                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <ChevronDown className="size-3.5" aria-hidden />
                 </button>
                 <button
                   type="button"
@@ -207,10 +297,26 @@ export function BoardItem({ item, editMode, onMove, onResize, onRemove }: BoardI
                 <button
                   type="button"
                   aria-label="Grow item"
-                  onClick={() => onResize?.(item, 1, 1)}
+                  onClick={() => onResize?.(item, 1, 0)}
                   className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground"
                 >
                   <Plus className="size-3.5" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Edit widget"
+                  onClick={() => onEdit?.(item)}
+                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground"
+                >
+                  <Pencil className="size-3.5" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Duplicate widget"
+                  onClick={() => onDuplicate?.(item)}
+                  className="rounded p-1 text-subtle-foreground hover:bg-surface-muted hover:text-foreground"
+                >
+                  <Copy className="size-3.5" aria-hidden />
                 </button>
                 <button
                   type="button"
@@ -234,8 +340,11 @@ export function BoardItem({ item, editMode, onMove, onResize, onRemove }: BoardI
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <ItemBody item={item} />
         </div>
-        <p className="border-t border-border px-4 py-1.5 text-[11px] text-subtle-foreground">
-          {ITEM_TYPE_LABELS[item.item_type]}
+        <p className="flex items-center justify-between gap-2 border-t border-border px-4 py-1.5 text-[11px] text-subtle-foreground">
+          <span>{spec ? `${spec.aggregation} of ${spec.metric.replaceAll("_", " ")}` : ITEM_TYPE_LABELS[item.item_type]}</span>
+          {spec?.dimension || spec?.time_column ? (
+            <span className="truncate">by {spec.dimension ?? spec.time_column}</span>
+          ) : null}
         </p>
       </Card>
     </div>
@@ -250,19 +359,30 @@ export function DashboardGrid({
   onMove,
   onResize,
   onRemove,
+  onEdit,
+  onDuplicate,
+  onDragStart,
+  onDrop,
+  onDragEnd,
+  draggingId,
 }: {
   items: DashboardItemDetail[];
   editMode: boolean;
   onMove?: BoardItemProps["onMove"];
   onResize?: BoardItemProps["onResize"];
   onRemove?: BoardItemProps["onRemove"];
+  onEdit?: BoardItemProps["onEdit"];
+  onDuplicate?: BoardItemProps["onDuplicate"];
+  onDragStart?: BoardItemProps["onDragStart"];
+  onDrop?: BoardItemProps["onDrop"];
+  onDragEnd?: BoardItemProps["onDragEnd"];
+  draggingId?: string | null;
 }) {
   return (
     <div
       className={cn(
-        "grid grid-cols-1 gap-4",
-        "md:grid-cols-8 lg:grid-cols-12", // tablet 8-col, desktop 12-col
-        editMode && "rounded-xl border border-dashed border-border p-3",
+        "dashboard-grid",
+        editMode && "rounded-xl border border-dashed border-border bg-surface-muted/20 p-2",
       )}
       aria-label="Dashboard board"
     >
@@ -274,6 +394,12 @@ export function DashboardGrid({
           onMove={onMove}
           onResize={onResize}
           onRemove={onRemove}
+          onEdit={onEdit}
+          onDuplicate={onDuplicate}
+          onDragStart={onDragStart}
+          onDrop={onDrop}
+          onDragEnd={onDragEnd}
+          dragging={draggingId === item.id}
         />
       ))}
     </div>
@@ -282,21 +408,49 @@ export function DashboardGrid({
 
 // ---------------------------------------------------------------- empty state
 
-export function DashboardEmptyState() {
+export function DashboardEmptyState({
+  onGenerate,
+  onAddWidget,
+  onTemplate,
+}: {
+  onGenerate?: () => void;
+  onAddWidget?: () => void;
+  onTemplate?: () => void;
+} = {}) {
   return (
-    <div className="rounded-xl border border-dashed border-border bg-surface-muted/40 px-6 py-14 text-center">
-      <BarChart3 className="mx-auto size-8 text-subtle-foreground" aria-hidden />
-      <h2 className="mt-3 text-sm font-semibold">This board is empty</h2>
-      <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
-        Add verified analyses from the Analyst workspace to start building your
-        dashboard.
+    <div className="rounded-2xl border border-dashed border-border bg-surface-muted/40 px-6 py-14 text-center">
+      <div className="mx-auto flex size-11 items-center justify-center rounded-xl border border-border bg-surface shadow-xs">
+        <BarChart3 className="size-5 text-accent" aria-hidden />
+      </div>
+      <h2 className="mt-4 text-base font-semibold tracking-tight">This board is empty</h2>
+      <p className="mx-auto mt-1.5 max-w-md text-sm leading-6 text-muted-foreground">
+        Generate a dashboard with AI, add a widget manually, or start from a template.
+        You can still Add verified analyses from the Analyst workspace at any time.
       </p>
-      <Link href="/" className="mt-4 inline-block">
-        <Button variant="outline" size="sm">
-          <Table2 className="size-3.5" aria-hidden />
-          Explore Analyses
-        </Button>
-      </Link>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+        {onGenerate ? (
+          <Button size="sm" onClick={onGenerate}>
+            <Sparkles className="size-3.5" aria-hidden /> Generate with AI
+          </Button>
+        ) : null}
+        {onAddWidget ? (
+          <Button variant="outline" size="sm" onClick={onAddWidget}>
+            <Plus className="size-3.5" aria-hidden /> Add widget
+          </Button>
+        ) : null}
+        {onTemplate ? (
+          <Button variant="outline" size="sm" onClick={onTemplate}>
+            <LayoutGrid className="size-3.5" aria-hidden /> Use a template
+          </Button>
+        ) : null}
+      </div>
+      {!onGenerate && !onAddWidget && !onTemplate ? (
+        <Link href="/" className="mt-4 inline-block">
+          <Button variant="outline" size="sm">
+            <Table2 className="size-3.5" aria-hidden /> Explore Analyses
+          </Button>
+        </Link>
+      ) : null}
     </div>
   );
 }

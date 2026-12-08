@@ -26,6 +26,11 @@ Rules:
   cannot verify from the data, or a recommendation), set supported=false
   and/or clarification_needed=true with one specific, useful
   clarification_question. Do not guess at what the user "probably" meant.
+- If the question asks to group or break results down by several dimensions
+  ("by product and region"), the query MUST group by EVERY requested
+  dimension and return each as its own column. Never silently drop one. If a
+  requested dimension cannot be expressed from the schema, set
+  clarification_needed=true and name the dimension in clarification_question.
 - Be explicit and deterministic: use DATE_TRUNC for time buckets, an explicit
   ORDER BY for rankings/top-N questions, and explicit GROUP BY columns.
 - Handle NULLs sensibly -- do not let them silently distort SUM/AVG/COUNT
@@ -71,6 +76,13 @@ def _describe_plan(plan: AnalysisPlan) -> str:
         lines.append(f"  time_granularity: {plan.time_granularity.value}")
     if plan.filters:
         lines.append(f"  filters: {plan.filters}")
+    if plan.constraints:
+        lines.append("  MANDATORY requirements (the SQL MUST satisfy every one):")
+        lines.extend(f"    - {constraint.kind}: {constraint.description}" for constraint in plan.constraints)
+        lines.append(
+            "  If you cannot satisfy a mandatory requirement, set clarification_needed=true "
+            "instead of returning SQL that omits it."
+        )
     if plan.comparison_period:
         lines.append(f"  comparison_period: {plan.comparison_period}")
     if plan.sort_direction:

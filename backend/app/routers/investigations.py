@@ -32,6 +32,8 @@ from app.authorization import (
     assert_dataset_access,
     assert_model_access,
     current_workspace_id,
+    is_guest_principal,
+    require_account,
     require_workspace_access,
 )
 from app.dependencies import get_db, require_api_key
@@ -46,6 +48,7 @@ router = APIRouter(
 
 @router.post("", response_model=InvestigationSummary, status_code=201)
 def create_investigation(payload: InvestigationCreate, db: Session = Depends(get_db)) -> InvestigationSummary:
+    require_account("Investigations")
     if payload.dataset_id is not None:
         assert_dataset_access(db, payload.dataset_id, "editor")
     if payload.data_model_id is not None:
@@ -56,6 +59,8 @@ def create_investigation(payload: InvestigationCreate, db: Session = Depends(get
 
 @router.get("", response_model=InvestigationListResponse)
 def list_investigations(db: Session = Depends(get_db)) -> InvestigationListResponse:
+    if is_guest_principal():
+        return InvestigationListResponse(investigations=[])
     service = AnalystService(db)
     return InvestigationListResponse(
         investigations=[

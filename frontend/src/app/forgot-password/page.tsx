@@ -10,7 +10,7 @@ export default function ForgotPasswordPage() {
     <AuthShell
       title="Reset your password"
       subtitle="Enter your account email and we'll send a secure recovery link."
-      footer={<>Recovery is handled by our identity provider, never stored by Souly.</>}
+      footer={<>Recovery links work once and are never shown or logged by Souly.</>}
     >
       <ForgotPasswordForm />
     </AuthShell>

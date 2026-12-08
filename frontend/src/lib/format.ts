@@ -27,6 +27,19 @@ export function formatCompact(value: number): string {
 }
 
 /**
+ * Count with a correctly inflected noun: "1 row", "2 rows".
+ * `format` lets list cards keep their compact numbers (8 rows, 124.8K rows).
+ */
+export function countLabel(
+  count: number,
+  singular: string,
+  pluralForm: string = `${singular}s`,
+  format: (value: number) => string = formatInteger,
+): string {
+  return `${format(count)} ${count === 1 ? singular : pluralForm}`;
+}
+
+/**
  * Format a numeric result value (exact string or number) for display.
  * Preserves the backend's exact value as text; adds grouping only when safe.
  */
@@ -64,6 +77,61 @@ export function formatAxisValue(value: string | number): string {
     return formatCompact(asNumber);
   }
   return value.length > 12 ? `${value.slice(0, 11)}…` : value;
+}
+
+const MONTH_LABELS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+interface IsoDateParts {
+  year: number;
+  month: number;
+  day: number;
+}
+
+/** Parse the calendar portion directly so a timezone can never shift a month. */
+function parseIsoDateParts(value: string | number): IsoDateParts | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[T ].*)?$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = match[3] ? Number(match[3]) : 1;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day };
+}
+
+/**
+ * Date-axis labels that understand common calendar grains without timezone
+ * conversion. Monthly series (all values on the first of a month, spanning
+ * more than one month) become "Jan 2024"; daily and yearly series keep the
+ * existing formatting unchanged.
+ */
+export function formatDateAxisLabels(values: Array<string | number>): string[] {
+  const parsed = values.map(parseIsoDateParts);
+  if (parsed.some((part) => part === null)) {
+    return values.map(formatAxisValue);
+  }
+
+  const parts = parsed as IsoDateParts[];
+  const firstOfMonth = parts.every((part) => part.day === 1);
+  const distinctMonths = new Set(parts.map((part) => part.month)).size;
+  if (!firstOfMonth || distinctMonths < 2) {
+    return values.map(formatAxisValue);
+  }
+
+  return parts.map((part) => `${MONTH_LABELS[part.month - 1]} ${part.year}`);
 }
 
 export function formatDate(iso: string): string {

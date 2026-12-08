@@ -29,6 +29,7 @@ import { ChartContainer } from "@/components/charts/chart-container";
 import { InsightList, flattenInsights } from "@/components/insights/insight-components";
 import { DataTable } from "@/components/ui/data-table";
 import { formatCompact } from "@/lib/format";
+import { resultKpi } from "@/components/reports/report-components";
 
 // --------------------------------------------------------- dropdown menu
 
@@ -89,6 +90,18 @@ export function DropdownMenu({
 
 // ----------------------------------------------------------- export flow
 
+class DownloadError extends Error {}
+
+/** Used only if the server sent no filename: "<report name>.<format>". */
+export function fallbackExportName(name: string, format: ExportFormat): string {
+  const stem = name
+    .replace(/[^\p{L}\p{N}_.-]+/gu, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, 80);
+  return `${stem || "report"}.${format}`;
+}
+
 export function ExportMenu({
   report,
   onDone,
@@ -108,21 +121,37 @@ export function ExportMenu({
       if (record.status !== "completed") {
         throw new Error(record.error_message ?? "The export could not be generated.");
       }
-      // Trigger the download immediately (authenticated GET returns the file).
-      const url = api.reportExportDownloadUrl(report.id, record.id);
+      // Fetch the file with the same workspace/auth context as every other
+      // call, so a failed download shows an error instead of saving an error
+      // page, and the file keeps the server's report-based name.
+      let file: { blob: Blob; filename: string | null };
+      try {
+        file = await api.downloadReportExport(report.id, record.id);
+      } catch (e) {
+        const reason = e instanceof ApiError ? e.friendlyMessage : "The download failed.";
+        throw new DownloadError(`The export was generated but could not be downloaded. ${reason} Try exporting again.`);
+      }
+      const url = URL.createObjectURL(file.blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = "";
+      anchor.download = file.filename ?? fallbackExportName(report.name, format);
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       onDone(
         format === "pdf"
           ? "PDF generated successfully. Your download has started."
           : "PowerPoint generated successfully. Your download has started.",
       );
     } catch (e) {
-      setError(e instanceof ApiError ? e.friendlyMessage : "The export could not be generated.");
+      setError(
+        e instanceof DownloadError
+          ? e.message
+          : e instanceof ApiError
+            ? e.friendlyMessage
+            : "The export could not be generated.",
+      );
     } finally {
       setBusyFormat(null);
     }
@@ -591,7 +620,7 @@ export function SharedBlockView({ block }: { block: SharedBlock }) {
         {unavailable ? (
           <p className="text-sm text-muted-foreground">Analysis unavailable</p>
         ) : block.block_type === "kpi" ? (
-          <SharedKpi analysis={analysis} />
+          <SharedKpi analysis={analysis} metric={block.kpi_metric ?? null} />
         ) : block.block_type === "insight" || block.block_type === "possible_driver" ? (
           <SharedInsights analysis={analysis} driversOnly={block.block_type === "possible_driver"} />
         ) : analysis?.result ? (
@@ -621,14 +650,22 @@ export function SharedBlockView({ block }: { block: SharedBlock }) {
   );
 }
 
-function SharedKpi({ analysis }: { analysis: NonNullable<SharedBlock["analysis"]> }) {
-  const result = analysis.result;
-  const numeric = result?.columns.find((c) => c.type === "numeric" || c.type === "integer");
-  const raw = numeric && result ? result.rows[0]?.[numeric.name] : null;
-  const display = raw === null || raw === undefined ? "—" : typeof raw === "number" ? formatCompact(raw) : raw;
+function SharedKpi({
+  analysis,
+  metric,
+}: {
+  analysis: NonNullable<SharedBlock["analysis"]>;
+  metric: string | null;
+}) {
+  // Same rule as the builder: the author's chosen metric, or the only numeric
+  // measure; several measures and no choice means no value is guessed.
+  const kpi = resultKpi(analysis.result, metric);
+  const display = kpi ? (typeof kpi.value === "number" ? formatCompact(kpi.value) : kpi.value) : "—";
   return (
     <div className="flex h-full flex-col justify-center">
-      <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{numeric?.name ?? "Value"}</span>
+      <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        {kpi ? kpi.label : "Value"}
+      </span>
       <span className="mt-1 truncate text-3xl font-semibold tracking-tight tabular-nums">{display}</span>
       <p className="mt-1 truncate text-xs text-muted-foreground">{analysis.question}</p>
     </div>

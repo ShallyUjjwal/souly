@@ -379,7 +379,7 @@ class DataModelService:
         return [
             ModelColumnSummary(
                 column_name=c.column_name,
-                detected_type=c.detected_type,
+                detected_type=c.effective_type,
                 nullable=c.nullable,
                 unique_count=c.unique_count,
                 null_count=c.null_count,

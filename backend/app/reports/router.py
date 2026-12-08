@@ -13,6 +13,8 @@ from app.authorization import (
     assert_dataset_access,
     assert_model_access,
     current_workspace_id,
+    is_guest_principal,
+    require_account,
     require_workspace_access,
 )
 from app.dependencies import get_db, require_api_key
@@ -23,12 +25,12 @@ from app.reports.schemas import (
     AIActionRequest,
     AITextActionRequest,
     AIRewriteRequest,
-    GenerateConclusionRequest,
-    GenerateConclusionResponse,
     PrepareSummaryRequest,
     PrepareSummaryResponse,
     RemoveAnalysisResponse,
     AddAnalysisResponse,
+    ApplyStructureRequest,
+    ApplyStructureResponse,
     AvailableAnalysesResponse,
     ProposeStructureRequest,
     ProposeStructureResponse,
@@ -62,6 +64,7 @@ router = APIRouter(
 
 @router.post("", response_model=ReportDetail, status_code=201)
 def create_report(payload: ReportCreate, db: Session = Depends(get_db)) -> ReportDetail:
+    require_account("Reports")
     if (payload.dataset_id is None) == (payload.data_model_id is None):
         raise ValidationFailedError(
             code="INVALID_REPORT_SOURCE",
@@ -78,6 +81,9 @@ def create_report(payload: ReportCreate, db: Session = Depends(get_db)) -> Repor
 
 @router.get("", response_model=ReportListResponse)
 def list_reports(db: Session = Depends(get_db)) -> ReportListResponse:
+    # A guest has no workspace scope; an unfiltered list would be a leak.
+    if is_guest_principal():
+        return ReportListResponse(reports=[])
     return ReportListResponse(
         reports=ReportService(db).list_reports(current_workspace_id())
     )
@@ -199,24 +205,37 @@ def reorder_blocks(
 
 @router.post("/{report_id}/analyses", response_model=AddAnalysisResponse, status_code=201)
 def add_analysis(
-    report_id: uuid.UUID, payload: AddAnalysisRequest, db: Session = Depends(get_db)
+    report_id: uuid.UUID,
+    payload: AddAnalysisRequest,
+    response: Response,
+    db: Session = Depends(get_db),
 ) -> AddAnalysisResponse:
-    return ReportService(db).add_analysis(report_id, payload)    @router.post("/{report_id}/blocks/{block_id}/prepare-summary", response_model=PrepareSummaryResponse)
+    """201 with the new block, or 200 with the EXISTING block when the report
+    already shows this analysis as this block type (never a duplicate)."""
+    result = ReportService(db).add_analysis(report_id, payload)
+    if result.already_present:
+        response.status_code = 200
+    return result
+
+
+@router.post("/{report_id}/apply-structure", response_model=ApplyStructureResponse, status_code=201)
+def apply_structure(
+    report_id: uuid.UUID, payload: ApplyStructureRequest, db: Session = Depends(get_db)
+) -> ApplyStructureResponse:
+    """Applies a reviewed structure (e.g. an accepted AI proposal) in one
+    transaction: all sections and analysis blocks are created, or none."""
+    return ReportService(db).apply_structure(report_id, payload)
+
+
+@router.post("/{report_id}/blocks/{block_id}/prepare-summary", response_model=PrepareSummaryResponse)
 def prepare_analysis_summary(
     report_id: uuid.UUID,
+    block_id: uuid.UUID,
     payload: PrepareSummaryRequest,
     db: Session = Depends(get_db),
 ) -> PrepareSummaryResponse:
-    return ReportService(db).prepare_analysis_summary(report_id, payload)
+    return ReportService(db).prepare_analysis_summary(report_id, block_id, payload)
 
-@router.post("/{report_id}/conclusion", response_model=GenerateConclusionResponse)
-async def generate_conclusion(
-    report_id: uuid.UUID,
-    payload: GenerateConclusionRequest,
-    db: Session = Depends(get_db),
-) -> GenerateConclusionResponse:
-    service = ReportService(db)
-    return service.generate_conclusion(report_id, payload)
 
 @router.delete("/{report_id}/analyses/{analysis_id}", response_model=RemoveAnalysisResponse)
 def remove_analysis(
@@ -260,27 +279,18 @@ async def generate_summary(
     """Optional AI executive summary. AI output is untrusted: every number is
     checked against deterministic verified facts before the text is stored;
     on failure the deterministic verified-evidence summary is used instead."""
-    from app.models import ReportBlock
     from app.reports.ai_summary import generate_executive_summary
 
     service = ReportService(db)
     report = service._get_report(report_id)
     summary, _, labels = await generate_executive_summary(db, report, provider)
 
-    section_id = payload.section_id
-    if section_id is not None:
-        service._get_section(report, section_id)
-    block = ReportBlock(
-        report_id=report.id,
-        section_id=section_id,
-        block_type="text",
-        title="Executive Summary",
-        content={"body": summary, "variant": "executive_summary"},
-        position=service._next_block_position(report.id, section_id),
-    )
-    db.add(block)
-    db.commit()
-    db.refresh(block)
+    # Keep accepting section_id for API compatibility, but the executive
+    # summary always belongs at the report start -- never at the end of a
+    # section. The service replaces an existing summary block in place.
+    if payload.section_id is not None:
+        service._get_section(report, payload.section_id)
+    block = service.upsert_executive_summary(report, summary)
     return GenerateSummaryResponse(
         summary=summary, block_id=block.id, verified_values_used=labels
     )
@@ -341,112 +351,6 @@ async def ai_executive_summary(
         report, "executive_summary", request_text=payload.request
     )
     return ReportAIActionEntry.model_validate(action)
-
-
-@router.post("/{report_id}/analysis-summary", response_model=ReportAIActionEntry)
-async def analysis_summary(
-    report_id: uuid.UUID,
-    payload: AIActionRequest,
-    db: Session = Depends(get_db),
-    provider: AIProvider | None = Depends(get_optional_ai_provider),
-) -> ReportAIActionEntry:
-    """Generate a verified summary + insight + evidence for ONE analysis.
-
-    Reuses the existing AI-assistant (Phase 24) so every cited number is
-    checked against the analysis's deterministic verified facts before
-    anything lands on the page. Without AI configured the deterministic
-    verified-evidence summary is used instead. The result is a SUGGESTION
-    (reviewed/suggested, never applied until the user approves it).
-    """
-    from app.insights.evidence import (
-        extract_verified_facts,
-        statement_numbers_are_supported,
-    )
-    from app.reports.ai_assistant import AIReportAssistantService
-    from app.reports.ai_summary import _evidence_for_analyses
-
-    service = ReportService(db)
-    report = service._get_report(report_id)
-    analysis = service._get_block(report, payload.request).analysis_id
-    if analysis is None:
-        raise ValidationFailedError(
-            code="INVALID_BLOCK",
-            message="Attach this block to an analysis first (use + Add analysis).",
-        )
-    # If payload.request is a non-empty question, use that as the prompt;
-    # otherwise derive the summary from the anchored analysis.
-    if payload.request and payload.request.strip():
-        # Freeform "Summarize this analysis" request becomes a text action.
-        action = await AIReportAssistantService(db, provider).run_action(
-            report,
-            "assistant",
-            request_text=payload.request,
-        )
-        return ReportAIActionEntry.model_validate(action)
-
-    analyses = {analysis}
-    verified_lines, labels = _evidence_for_analyses(list(analyses))
-    verified_values = []
-    for a in list(analyses):
-        result_data = (a.result_metadata or {}).get("result")
-        if result_data:
-            try:
-                result = AnalysisResult.model_validate(result_data)
-            except Exception:
-                result = None
-            if result is not None:
-                verified_values.extend(extract_verified_facts(result).numeric_values())
-
-    summary = _fallback_summary_text(analyses)
-    # Deterministic gate: a drafted summary that cites an unsupported number
-    # is rejected -- we ship the verified-evidence text instead (spec �14).
-    if provider is not None:
-        try:
-            suggestion = await provider.generate_structured_output(
-                system_prompt=(
-                    "You are Souly's report-writing assistant. Write a short, "
-                    "plain-business-sentence summary (2-4 sentences) of ONE "
-                    "verified analysis. Use ONLY the numbers in the VERIFIED "
-                    "EVIDENCE. Phrase insights as verified facts, and possible "
-                    "drivers only as possibilities (never confirmed cause).\n"
-                    "Return only: {summary}."
-                ),
-                user_prompt=f"REPORT: {report.name}\nVERIFIED EVIDENCE:\n" + "\n".join(verified_lines) + "\n\nWrite the summary.",
-                response_model=type("S", (), {"summary": str})(),
-            )
-            if statement_numbers_are_supported(suggestion.summary, verified_values):
-                summary = suggestion.summary.strip()
-        except (_SUMMARY_FAILURE_TYPES):
-            summary = _fallback_summary_text(analyses)
-
-    # Build the evidence list visible to the reader (fact lines, validated
-    # insights, possible drivers -- each tagged). The backend's AI assistant
-    # has already verified claims server-side; here we surface them as
-    # structured evidence.
-    return ReportAIActionEntry(
-        id=uuid.uuid4(),
-        report_id=report_id,
-        action_type="assistant",
-        input_context_hash="",
-        request_text=payload.request,
-        proposed_changes={
-            "summary": summary,
-            "target": f"reports/{report_id}/blocks/analysis/{analysis}",
-        },
-        result={
-            "summary": summary,
-            "key_observation": (analyses[0].insights or {}).get("summary"),
-            "evidence": verified_lines[:12],
-            "source_question": analyses[0].user_question,
-            "source_analysis_id": str(analyses[0].id),
-        },
-        reason=None,
-        status="suggested",
-        applied_at=None,
-        reviewed_by=None,
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
-    )
 
 
 @router.post("/{report_id}/ai/conclusion", response_model=ReportAIActionEntry)

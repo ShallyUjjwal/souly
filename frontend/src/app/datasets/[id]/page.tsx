@@ -1,13 +1,19 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  ChevronLeft,
-  ChevronRight,
+  ArrowRight,
+  BarChart3,
+  Compass,
   FileText,
   History,
+  Layers3,
   Loader2,
+  Network,
+  Pencil,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 
@@ -15,11 +21,11 @@ import { api, ApiError, getCachedAnalysis, getCachedAnalysisEntries } from "@/li
 import type {
   CachedAnalysis,
   DatasetDetail,
-  DatasetPreviewResponse,
   DatasetProfileResponse,
+  DatasetSchemaResponse,
 } from "@/lib/types";
 import {
-  formatCompact,
+  countLabel,
   formatDate,
   formatHealthPercent,
   formatInteger,
@@ -29,25 +35,29 @@ import {
   DatasetHealthCard,
   DatasetStatusBadge,
 } from "@/components/datasets/dataset-components";
+import { AnomalyPanel } from "@/components/datasets/anomaly-panel";
+import { SemanticReview } from "@/components/datasets/semantic-review";
+import { DatasetDashboard } from "@/components/datasets/dataset-dashboard";
+import { DatasetTable } from "@/components/datasets/dataset-table";
 import { QuestionInput } from "@/components/analyst/question-input";
-import { DataTable } from "@/components/ui/data-table";
 import { PageHeader, SectionHeader } from "@/components/ui/page-header";
 import { Tabs } from "@/components/ui/tabs";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Modal } from "@/components/ui/overlays";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState, Alert } from "@/components/ui/feedback";
 
-const PREVIEW_PAGE_SIZE = 25;
-
 const TABS = [
   { id: "overview", label: "Overview" },
-  { id: "preview", label: "Data preview" },
-  { id: "columns", label: "Columns" },
-  { id: "quality", label: "Data quality" },
-  { id: "profiling", label: "Profiling" },
-  { id: "history", label: "Analysis history" },
+  { id: "dashboard", label: "Dashboard" },
+  { id: "table", label: "Table" },
+  { id: "schema", label: "Schema" },
+  { id: "profile", label: "Profile" },
+  { id: "explore", label: "Explore" },
+  { id: "model", label: "Model" },
 ];
 
 function humanize(value: string): string {
@@ -61,9 +71,9 @@ export default function DatasetDetailPage() {
   const [dataset, setDataset] = React.useState<DatasetDetail | null>(null);
   const [profile, setProfile] = React.useState<DatasetProfileResponse | null>(null);
   const [profileLoading, setProfileLoading] = React.useState(true);
-  const [preview, setPreview] = React.useState<DatasetPreviewResponse | null>(null);
-  const [previewLoading, setPreviewLoading] = React.useState(true);
-  const [offset, setOffset] = React.useState(0);
+  const [schema, setSchema] = React.useState<DatasetSchemaResponse | null>(null);
+  const [schemaLoading, setSchemaLoading] = React.useState(false);
+  const [schemaError, setSchemaError] = React.useState<string | null>(null);
   const [notFound, setNotFound] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [reloadToken, setReloadToken] = React.useState(0);
@@ -72,15 +82,17 @@ export default function DatasetDetailPage() {
   const [submitting, setSubmitting] = React.useState(false);
   const [askError, setAskError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
+  const [renameOpen, setRenameOpen] = React.useState(false);
+  const [renameValue, setRenameValue] = React.useState("");
+  const [renaming, setRenaming] = React.useState(false);
+  const [renameError, setRenameError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     let alive = true;
     setDataset(null);
     setProfile(null);
     setProfileLoading(true);
-    setPreview(null);
-    setPreviewLoading(true);
-    setOffset(0);
+    setSchema(null);
     setTab("overview");
     setNotFound(false);
     setLoadError(null);
@@ -89,24 +101,14 @@ export default function DatasetDetailPage() {
       .then(async (ds) => {
         if (!alive) return;
         setDataset(ds);
-        const [p, pv] = await Promise.all([
-          api
-            .getDatasetProfile(ds.id)
-            .catch(() => null)
-            .finally(() => {
-              if (alive) setProfileLoading(false);
-            }),
-          api
-            .getDatasetPreview(ds.id, PREVIEW_PAGE_SIZE, 0)
-            .then((r) => r)
-            .catch(() => null)
-            .finally(() => {
-              if (alive) setPreviewLoading(false);
-            }),
-        ]);
+        const p = await api
+          .getDatasetProfile(ds.id)
+          .catch(() => null)
+          .finally(() => {
+            if (alive) setProfileLoading(false);
+          });
         if (!alive) return;
         setProfile(p);
-        setPreview(pv);
       })
       .catch((e) => {
         if (!alive) return;
@@ -123,6 +125,33 @@ export default function DatasetDetailPage() {
     };
   }, [params.id, reloadToken]);
 
+  React.useEffect(() => {
+    if (tab !== "schema" || !dataset || schema) return;
+    let alive = true;
+    setSchemaLoading(true);
+    setSchemaError(null);
+    api
+      .getDatasetSchema(dataset.id)
+      .then((response) => {
+        if (alive) setSchema(response);
+      })
+      .catch((caught) => {
+        if (alive) {
+          setSchemaError(
+            caught instanceof ApiError
+              ? caught.friendlyMessage
+              : "The schema could not be loaded.",
+          );
+        }
+      })
+      .finally(() => {
+        if (alive) setSchemaLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [dataset, schema, tab]);
+
   const history = React.useMemo<CachedAnalysis[]>(() => {
     if (!dataset) return [];
     return getCachedAnalysisEntries()
@@ -132,20 +161,6 @@ export default function DatasetDetailPage() {
       )
       .reverse();
   }, [dataset]);
-
-  async function loadPreviewPage(nextOffset: number) {
-    if (!dataset) return;
-    setPreviewLoading(true);
-    try {
-      const pv = await api.getDatasetPreview(dataset.id, PREVIEW_PAGE_SIZE, nextOffset);
-      setPreview(pv);
-      setOffset(nextOffset);
-    } catch {
-      // Keep the previous page visible; pagination stays where it was.
-    } finally {
-      setPreviewLoading(false);
-    }
-  }
 
   async function handleSubmit(q: string) {
     if (!dataset) return;
@@ -159,6 +174,36 @@ export default function DatasetDetailPage() {
         e instanceof ApiError ? e.friendlyMessage : "Something went wrong. Please try again.",
       );
       setSubmitting(false);
+    }
+  }
+
+  function openRename() {
+    if (!dataset) return;
+    setRenameValue(dataset.name);
+    setRenameError(null);
+    setRenameOpen(true);
+  }
+
+  async function handleRename(event: React.FormEvent) {
+    event.preventDefault();
+    if (!dataset || renaming) return;
+    const name = renameValue.trim();
+    if (!name) {
+      setRenameError("Enter a dataset name.");
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      const updated = await api.renameDataset(dataset.id, name);
+      setDataset(updated);
+      setRenameOpen(false);
+    } catch (e) {
+      setRenameError(
+        e instanceof ApiError ? e.friendlyMessage : "The dataset couldn't be renamed.",
+      );
+    } finally {
+      setRenaming(false);
     }
   }
 
@@ -241,34 +286,116 @@ export default function DatasetDetailPage() {
         title={dataset.name}
         description={
           <span className="tabular-nums">
-            {formatInteger(dataset.row_count)} rows · {dataset.column_count} columns ·{" "}
+            {countLabel(dataset.row_count, "row")} ·{" "}
+            {countLabel(dataset.column_count, "column")} ·{" "}
             <span className="font-mono text-xs">{dataset.original_filename}</span>
           </span>
         }
         actions={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              if (window.confirm(`Delete “${dataset.name}”? Its data table will be removed.`)) {
-                void handleDelete();
-              }
-            }}
-            disabled={deleting}
-            className="text-destructive hover:text-destructive"
-          >
-            {deleting ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            ) : (
-              <Trash2 className="size-3.5" aria-hidden />
-            )}
-            Delete dataset
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" size="sm" onClick={openRename}>
+              <Pencil className="size-3.5" aria-hidden />
+              Rename
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                if (window.confirm(`Delete “${dataset.name}”? Its data table will be removed.`)) {
+                  void handleDelete();
+                }
+              }}
+              disabled={deleting}
+              className="text-destructive hover:text-destructive"
+            >
+              {deleting ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Trash2 className="size-3.5" aria-hidden />
+              )}
+              Delete dataset
+            </Button>
+          </div>
         }
       />
 
+      <Modal
+        open={renameOpen}
+        onClose={() => {
+          if (!renaming) setRenameOpen(false);
+        }}
+        title="Rename dataset"
+        description="This changes the display name only. The original file and data stay exactly the same."
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setRenameOpen(false)}
+              disabled={renaming}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              type="submit"
+              form="rename-dataset-form"
+              loading={renaming}
+              disabled={!renameValue.trim()}
+            >
+              Save name
+            </Button>
+          </>
+        }
+      >
+        <form id="rename-dataset-form" onSubmit={handleRename}>
+          <label htmlFor="dataset-name" className="text-xs font-medium text-muted-foreground">
+            Dataset name
+          </label>
+          <Input
+            id="dataset-name"
+            value={renameValue}
+            maxLength={255}
+            autoFocus
+            onChange={(event) => setRenameValue(event.target.value)}
+            className="mt-1.5"
+            aria-invalid={renameError ? true : undefined}
+            aria-describedby={renameError ? "dataset-name-error" : undefined}
+          />
+          {renameError ? (
+            <p id="dataset-name-error" role="alert" className="mt-2 text-xs text-destructive">
+              {renameError}
+            </p>
+          ) : null}
+        </form>
+      </Modal>
+
       {loadError ? (
         <ErrorState className="mt-6" title="Action failed" description={loadError} />
+      ) : null}
+
+      {askable ? (
+        <Card className="mt-6 flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-raised text-accent">
+              <SlidersHorizontal className="size-4" aria-hidden />
+            </span>
+            <div>
+              <p className="text-[13px] font-medium">Schema &amp; column types</p>
+              <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
+                Review the detected types, inspect sample values, and set the final schema used by
+                every question and report.
+              </p>
+            </div>
+          </div>
+          <Link href={`/datasets/${dataset.id}/schema`} className="shrink-0">
+            <Button variant="outline" size="sm">
+              <SlidersHorizontal className="size-3.5" aria-hidden />
+              Review schema
+            </Button>
+          </Link>
+        </Card>
       ) : null}
 
       {/* Ask */}
@@ -348,67 +475,172 @@ export default function DatasetDetailPage() {
           </div>
         ) : null}
 
-        {tab === "preview" ? (
-          <section aria-label="Data preview">
+        {tab === "dashboard" ? <DatasetDashboard datasetId={dataset.id} datasetName={dataset.name} /> : null}
+
+        {tab === "table" ? (
+          <DatasetTable
+            datasetId={dataset.id}
+            columns={dataset.columns}
+          />
+        ) : null}
+
+        {tab === "schema" ? (
+          <section aria-label="Schema" className="space-y-4">
             <SectionHeader
-              title="Data preview"
-              description="Rows read directly from the dataset table. Nothing is sampled or synthesized."
+              title="Schema"
+              description="Detected, AI-suggested and user-approved types stay separate. The saved final schema is what every analysis uses."
+              action={
+                <Link href={`/datasets/${dataset.id}/schema`}>
+                  <Button size="sm">
+                    <SlidersHorizontal className="size-3.5" aria-hidden /> Open schema editor
+                  </Button>
+                </Link>
+              }
             />
-            <div className="mt-4">
-              {preview ? (
-                <DataTable
-                  preview={{
-                    columns: preview.columns,
-                    rows: preview.rows.map((row) =>
-                      row.map((cell) => (cell === null ? null : String(cell))),
-                    ),
-                  }}
-                  caption={
-                    preview.pagination.returned === 0
-                      ? "No rows"
-                      : `${offset + 1}–${offset + preview.pagination.returned} of ${formatCompact(preview.pagination.total_rows)} rows`
-                  }
-                />
-              ) : (
-                <DataTable loading={previewLoading} />
-              )}
-            </div>
-            {preview ? (
-              <div className="mt-3 flex items-center justify-between gap-3">
-                <p className="text-xs text-subtle-foreground">
-                  Page {Math.floor(offset / PREVIEW_PAGE_SIZE) + 1}
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={offset === 0 || previewLoading}
-                    onClick={() =>
-                      void loadPreviewPage(Math.max(0, offset - PREVIEW_PAGE_SIZE))
-                    }
-                  >
-                    <ChevronLeft aria-hidden />
-                    Previous
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!preview.pagination.has_more || previewLoading}
-                    onClick={() => void loadPreviewPage(offset + PREVIEW_PAGE_SIZE)}
-                  >
-                    Next
-                    <ChevronRight aria-hidden />
-                  </Button>
+            {schemaLoading && !schema ? (
+              <Skeleton className="h-64 w-full" />
+            ) : schemaError ? (
+              <ErrorState description={schemaError} />
+            ) : schema ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <StatusBadge status={schema.schema_status === "reviewed" ? "verified" : "pending"} label={humanize(schema.schema_status)} />
+                  <span>Version {schema.schema_version}</span>
+                  <span aria-hidden>·</span>
+                  <span>{schema.columns.filter((column) => !column.excluded).length} included columns</span>
+                  {schema.raw_available ? <span className="text-success">Original values retained</span> : null}
                 </div>
-              </div>
+                <div className="overflow-hidden rounded-panel border border-border bg-surface shadow-panel">
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-xs">
+                      <caption className="sr-only">Final schema and validation flags</caption>
+                      <thead>
+                        <tr className="border-b border-border bg-surface-muted/60 text-left">
+                          {["Column", "Detected", "AI suggestion", "Final type", "Nullable", "Key", "Unique", "Status"].map((heading) => (
+                            <th key={heading} scope="col" className="whitespace-nowrap px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                              {heading}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {schema.columns.map((column) => (
+                          <tr key={column.id} className="border-b border-border/60 last:border-0">
+                            <th scope="row" className="whitespace-nowrap px-3 py-2 text-left font-mono font-medium">{column.name}</th>
+                            <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{column.detected_type}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{column.ai_type ?? "—"}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-medium">{column.final_type}</td>
+                            <td className="px-3 py-2 text-muted-foreground">{column.nullable ? "Yes" : "No"}</td>
+                            <td className="px-3 py-2">{column.is_primary_key ? "PK" : "—"}</td>
+                            <td className="px-3 py-2">{column.is_unique ? "Yes" : "—"}</td>
+                            <td className="px-3 py-2 text-muted-foreground">{column.excluded ? "Excluded" : column.invalid_count > 0 ? `${column.invalid_count} invalid` : "Included"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
             ) : null}
+            <div className="pt-4">
+              <SemanticReview datasetId={dataset.id} />
+            </div>
           </section>
         ) : null}
 
-        {tab === "columns" ? (
+        {tab === "explore" ? (
+          <section aria-label="Explore" className="space-y-4">
+            <SectionHeader
+              title="Explore this dataset"
+              description="Build a visual query from the measured fields. Every view runs through validation and the read-only executor."
+            />
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+              <Card className="p-5">
+                <div className="flex items-start gap-3">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-muted text-accent-muted-foreground">
+                    <Compass className="size-4" aria-hidden />
+                  </span>
+                  <div>
+                    <h3 className="text-card font-semibold">Interactive exploration</h3>
+                    <p className="mt-1 max-w-lg text-xs leading-5 text-muted-foreground">
+                      Pick dimensions and measures, change chart types, apply filters and inspect the exact SQL behind every chart. Save useful views to a dashboard.
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-control border border-border bg-surface-muted/40 p-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-subtle-foreground">Dimensions</p>
+                    <p className="mt-1 text-xl font-semibold tabular-nums">{data?.dataset.likely_dimensions.length ?? "—"}</p>
+                    <p className="mt-1 truncate text-[11px] text-muted-foreground">{data?.dataset.likely_dimensions.slice(0, 4).join(", ") || "Available after profiling"}</p>
+                  </div>
+                  <div className="rounded-control border border-border bg-surface-muted/40 p-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-subtle-foreground">Measures</p>
+                    <p className="mt-1 text-xl font-semibold tabular-nums">{data?.dataset.likely_measures.length ?? "—"}</p>
+                    <p className="mt-1 truncate text-[11px] text-muted-foreground">{data?.dataset.likely_measures.slice(0, 4).join(", ") || "Available after profiling"}</p>
+                  </div>
+                </div>
+                <Link href={`/explore?dataset=${dataset.id}`} className="mt-5 inline-flex">
+                  <Button>
+                    <BarChart3 className="size-3.5" aria-hidden /> Open Explore <ArrowRight className="size-3.5" aria-hidden />
+                  </Button>
+                </Link>
+              </Card>
+              <Card className="p-5">
+                <Layers3 className="size-4 text-subtle-foreground" aria-hidden />
+                <h3 className="mt-3 text-card font-semibold">Field groups</h3>
+                <dl className="mt-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Dates</dt><dd className="tabular-nums">{data?.dataset.date_columns ?? "—"}</dd></div>
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Categories</dt><dd className="tabular-nums">{data?.dataset.categorical_columns ?? "—"}</dd></div>
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Identifiers</dt><dd className="tabular-nums">{data?.dataset.likely_identifiers.length ?? "—"}</dd></div>
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Missing values</dt><dd className="tabular-nums">{data ? formatInteger(data.quality.missing_values) : "—"}</dd></div>
+                </dl>
+              </Card>
+            </div>
+          </section>
+        ) : null}
+
+        {tab === "model" ? (
+          <section aria-label="Semantic model">
+            <SectionHeader
+              title="Model"
+              description="Use semantic roles and relationships to connect this dataset with others. Calculated metrics are only offered where the backend supports them."
+            />
+            <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+              <Card className="p-5">
+                <div className="flex items-start gap-3">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-subtle-foreground">
+                    <Network className="size-4" aria-hidden />
+                  </span>
+                  <div>
+                    <h3 className="text-card font-semibold">Semantic layer foundation</h3>
+                    <p className="mt-1 max-w-xl text-xs leading-5 text-muted-foreground">
+                      Souly already persists data models, table roles, relationships and derived datasets. Open Models to create a model across datasets or inspect existing joins.
+                    </p>
+                    <Link href="/models" className="mt-4 inline-flex">
+                      <Button variant="outline" size="sm"><Network className="size-3.5" aria-hidden /> Open data models</Button>
+                    </Link>
+                  </div>
+                </div>
+              </Card>
+              <Card className="p-5">
+                <h3 className="text-card font-semibold">Detected semantics</h3>
+                <dl className="mt-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Measures</dt><dd className="tabular-nums">{data?.dataset.likely_measures.length ?? "—"}</dd></div>
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Dimensions</dt><dd className="tabular-nums">{data?.dataset.likely_dimensions.length ?? "—"}</dd></div>
+                  <div className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">Identifiers</dt><dd className="tabular-nums">{data?.dataset.likely_identifiers.length ?? "—"}</dd></div>
+                </dl>
+                <p className="mt-3 border-t border-border pt-2 text-[11px] leading-4 text-subtle-foreground">
+                  Numeric identifiers are not treated as measures. Relationships remain advisory until accepted.
+                </p>
+              </Card>
+            </div>
+          </section>
+        ) : null}
+
+        {tab === "profile" ? (
           <section aria-label="Columns and schema">
             <SectionHeader
-              title="Columns and schema"
+              title="Column profile"
               description="Types and roles come from the profiler; null and unique counts are measured on the full table."
             />
             {data ? (
@@ -490,11 +722,11 @@ export default function DatasetDetailPage() {
           </section>
         ) : null}
 
-        {tab === "quality" ? (
+        {tab === "profile" ? (
           <section aria-label="Data quality" className="space-y-5">
             <SectionHeader
               title="Data quality"
-              description="Factual observations from the profiler. Souly reports what it measured — it does not score your data."
+              description="Measured observations plus a documented heuristic score. The score summarizes missing values, duplicates and column flags; it is not a business-correctness guarantee."
             />
             {data ? (
               <>
@@ -592,7 +824,11 @@ export default function DatasetDetailPage() {
           </section>
         ) : null}
 
-        {tab === "profiling" ? (
+        {tab === "profile" ? (
+          <AnomalyPanel datasetId={dataset.id} profile={data ?? null} />
+        ) : null}
+
+        {tab === "profile" ? (
           <section aria-label="Profiling" className="space-y-5">
             <SectionHeader
               title="Profiling"
@@ -726,7 +962,7 @@ export default function DatasetDetailPage() {
           </section>
         ) : null}
 
-        {tab === "history" ? (
+        {tab === "overview" ? (
           <section aria-label="Analysis history" className="space-y-4">
             <SectionHeader
               title="Analysis history"

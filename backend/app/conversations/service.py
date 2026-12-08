@@ -23,7 +23,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.ai.provider import AIProvider
-from app.analysis.schemas import AnalysisPlan
+from app.analysis.schemas import AnalysisPlan, PlanConstraint
 from app.conversations.context import build_conversation_context, resolve_references
 from app.conversations.schemas import (
     AnalysisBrief,
@@ -51,15 +51,26 @@ class ConversationService:
 
     def create_conversation(self, dataset_id: uuid.UUID, title: str | None) -> Conversation:
         dataset = self._dataset_service.get_dataset(dataset_id)
+        if dataset.guest_session_id is not None:
+            from app.guest.fence import acquire as acquire_guest_fence
+
+            acquire_guest_fence(self.db, dataset.guest_session_id, exclusive=False)
         conversation = Conversation(dataset_id=dataset.id, title=title)
         self.db.add(conversation)
         self.db.commit()
         self.db.refresh(conversation)
         return conversation
 
-    def list_conversations(self, workspace_id: uuid.UUID | None = None) -> list[tuple[Conversation, int]]:
-        """All conversations with message counts, newest first. One grouped
-        query (previously one COUNT per conversation)."""
+    def list_conversations(
+        self,
+        workspace_id: uuid.UUID | None = None,
+        guest_session_id: uuid.UUID | None = None,
+    ) -> list[tuple[Conversation, int]]:
+        """Conversations with message counts, newest first, for one owner kind.
+
+        Ownership derives from the dataset; a guest session filters on
+        `Dataset.guest_session_id` and can never reach another session's rows.
+        """
         counts = (
             self.db.query(ConversationMessage.conversation_id, func.count(ConversationMessage.id).label("n"))
             .group_by(ConversationMessage.conversation_id)
@@ -68,7 +79,11 @@ class ConversationService:
         query = self.db.query(Conversation, func.coalesce(counts.c.n, 0)).outerjoin(
             counts, counts.c.conversation_id == Conversation.id
         )
-        if workspace_id is not None:
+        if guest_session_id is not None:
+            query = query.join(Dataset, Dataset.id == Conversation.dataset_id).filter(
+                Dataset.guest_session_id == guest_session_id
+            )
+        elif workspace_id is not None:
             query = query.join(Dataset, Dataset.id == Conversation.dataset_id).filter(
                 Dataset.workspace_id == workspace_id
             )
@@ -228,7 +243,7 @@ class ConversationService:
         return ConversationMessageTurnResponse(
             message=self._to_message_response(user_message),
             assistant_message=self._to_message_response(assistant),
-            analysis=self._to_analysis_brief(analysis, dataset.id),
+            analysis=self._to_analysis_brief(analysis, dataset.id, dataset_name=dataset.name),
             needs_clarification=False,
         )
 
@@ -252,6 +267,30 @@ class ConversationService:
             )
 
         if resolved.resolved_filters:
+            # Structured, not just prose: the filter is carried on the plan as a
+            # mandatory constraint, so conformance.py verifies the final SQL
+            # actually restricts by it. Prose alone could be silently ignored.
+            constraints = [
+                PlanConstraint(
+                    kind="filter",
+                    description=(
+                        f"only rows where {column} = '{value}' "
+                        "(resolved from the previous verified result)"
+                    ),
+                    column=column,
+                    values=[str(value)],
+                )
+                for column, value in resolved.resolved_filters.items()
+            ]
+            filter_text = [
+                f"{column} = '{value}'" for column, value in resolved.resolved_filters.items()
+            ]
+            plan = plan.model_copy(
+                update={
+                    "constraints": [*plan.constraints, *constraints],
+                    "filters": [*plan.filters, *filter_text],
+                }
+            )
             # Surface the interpretation explicitly in the question context so
             # the AI plans/generates against the intended filter, e.g.
             # 'there' -> region='West' (from the previous verified result).
@@ -311,12 +350,21 @@ class ConversationService:
             created_at=message.created_at,
         )
 
-    def _to_analysis_brief(self, analysis: Analysis, dataset_id: uuid.UUID) -> AnalysisBrief:
+    def _to_analysis_brief(
+        self,
+        analysis: Analysis,
+        dataset_id: uuid.UUID,
+        *,
+        dataset_name: str | None = None,
+    ) -> AnalysisBrief:
         from app.services.analysis_response_service import AnalysisResponseService
 
-        response = AnalysisResponseService().build(analysis, dataset_id)
+        response = AnalysisResponseService().build(
+            analysis, dataset_id, dataset_name=dataset_name
+        )
         return AnalysisBrief(
             analysis_id=response.analysis_id,
+            dataset_name=response.evidence.dataset_name,
             status=response.status,
             question=response.question,
             analysis_type=response.analysis_type,

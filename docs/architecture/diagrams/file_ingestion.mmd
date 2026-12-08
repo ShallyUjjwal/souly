@@ -1,0 +1,14 @@
+flowchart TD
+    F[Uploaded file] --> EXT{Extension .csv / .xlsx / .xls?}
+    EXT -- no --> R1[422 UNSUPPORTED_FILE_TYPE]
+    EXT -- yes --> SIZE{Non-empty and within byte limit?}
+    SIZE -- no --> R2[422 EMPTY_FILE or file too large]
+    SIZE -- yes --> MAGIC{Magic bytes acceptable?}
+    MAGIC -- no --> R3[422 invalid file]
+    MAGIC -- yes --> PARSE[Pandas parse]
+    PARSE --> CLEAN[Normalize safe unique column identifiers]
+    CLEAN --> TABLE[Create system-named physical table]
+    TABLE --> PROFILE[Profile columns, nulls, types, samples, quality]
+    PROFILE --> META[Persist Dataset, DataColumn, DatasetProfile]
+    META --> COMMIT[Commit transaction]
+    TABLE -. failure .-> ROLLBACK[Rollback table and mark dataset failed]

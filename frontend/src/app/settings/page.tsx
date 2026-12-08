@@ -389,7 +389,7 @@ export default function SettingsPage() {
         <Card aria-labelledby="security-heading" className="p-5 sm:p-6">
           <SectionHeader
             title="Account & security"
-            description="Sessions are issued by Supabase and verified server-side through Souly's BFF proxy."
+            description="Sessions are issued by Souly, kept in secure HttpOnly cookies and verified on every request."
             action={<ShieldCheck className="size-4 text-subtle-foreground" aria-hidden />}
           />
           <dl className="mt-4 grid gap-4 sm:grid-cols-2">

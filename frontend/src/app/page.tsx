@@ -4,17 +4,20 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Activity,
   ArrowRight,
+  Compass,
   Database,
   FileText,
+  LayoutGrid,
   MessageSquareText,
   Rows3,
-  Sparkles,
 } from "lucide-react";
 
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, getCachedAnalysis } from "@/lib/api";
 import type {
   CachedAnalysis,
+  DashboardSummary,
   Dataset,
   MeResponse,
   RecentAnalysisEntry,
@@ -38,6 +41,7 @@ import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 interface DashboardData {
   datasets: Dataset[];
   reports: ReportSummary[];
+  dashboards: DashboardSummary[];
   analyses: RecentAnalysisEntry[];
   analysisDetails: Record<string, CachedAnalysis>;
   me: MeResponse | null;
@@ -104,6 +108,7 @@ function buildActivity(
 function buildEvents(
   datasets: Dataset[],
   reports: ReportSummary[],
+  dashboards: DashboardSummary[],
   analyses: RecentAnalysisEntry[],
   analysisDetails: Record<string, CachedAnalysis>,
 ): ActivityEvent[] {
@@ -124,6 +129,24 @@ function buildEvents(
       date: report.created_at,
       href: `/reports/${report.id}`,
     })),
+    ...dashboards.map((dashboard) => ({
+      id: `dashboard-${dashboard.id}`,
+      type: "dashboard" as const,
+      title: dashboard.name,
+      meta: `Dashboard · ${dashboard.item_count} widget${dashboard.item_count === 1 ? "" : "s"}`,
+      date: dashboard.updated_at,
+      href: `/dashboard/${dashboard.id}`,
+    })),
+    ...datasets
+      .filter((dataset) => dataset.status !== "ready")
+      .map((dataset) => ({
+        id: `pipeline-${dataset.id}-${dataset.status}`,
+        type: "pipeline" as const,
+        title: dataset.status === "failed" ? "Ingestion failed" : "Ingestion processing",
+        meta: `${dataset.name} · ${dataset.original_filename}`,
+        date: dataset.updated_at,
+        href: "/runs",
+      })),
     ...analyses.map((analysis) => {
       const detail = analysisDetails[analysis.analysis_id];
       return {
@@ -172,6 +195,33 @@ function DashboardSkeleton() {
   );
 }
 
+function SuggestedAction({
+  icon,
+  title,
+  description,
+  href,
+  action,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+  href: string;
+  action: string;
+}) {
+  return (
+    <Card className="group flex h-full flex-col p-4 transition-colors hover:border-border-strong">
+      <span className="flex size-7 items-center justify-center rounded-md bg-surface-muted text-subtle-foreground [&_svg]:size-3.5">
+        {icon}
+      </span>
+      <h2 className="mt-3 text-[13px] font-semibold tracking-[-0.01em]">{title}</h2>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+      <Link href={href} className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline">
+        {action} <ArrowRight className="size-3" aria-hidden />
+      </Link>
+    </Card>
+  );
+}
+
 export default function WorkspacePage() {
   const router = useRouter();
   const [data, setData] = React.useState<DashboardData | null>(null);
@@ -183,19 +233,34 @@ export default function WorkspacePage() {
     async function load() {
       setError(null);
       try {
-        const [datasets, reports, analyses] = await Promise.all([
+        const [datasets, reports, dashboards, analyses] = await Promise.all([
           api.listDatasets(),
           api.listReports(),
+          api.listDashboards(),
           api.listRecentAnalyses(6),
         ]);
+        // Paint the lists as soon as the three list calls finish. Analysis
+        // details and identity are enrichment, never render blockers.
+        if (alive) {
+          setData({ datasets, reports, dashboards, analyses, analysisDetails: {}, me: null });
+        }
 
+        // Reuse session-cached analyses; only fetch the ones we don't have.
         const analysisDetails: Record<string, CachedAnalysis> = {};
-        const settled = await Promise.allSettled(
-          analyses.map(async (entry) => {
-            const detail = await api.getAnalysis(entry.analysis_id);
-            return [entry.analysis_id, detail] as const;
-          }),
-        );
+        const missing = analyses.filter((entry) => {
+          const cached = getCachedAnalysis(entry.analysis_id);
+          if (cached) analysisDetails[entry.analysis_id] = cached;
+          return !cached;
+        });
+        const [settled, me] = await Promise.all([
+          Promise.allSettled(
+            missing.map(async (entry) => {
+              const detail = await api.getAnalysis(entry.analysis_id);
+              return [entry.analysis_id, detail] as const;
+            }),
+          ),
+          api.getMe().catch(() => null),
+        ]);
         for (const result of settled) {
           if (result.status === "fulfilled") {
             const [id, detail] = result.value;
@@ -203,9 +268,10 @@ export default function WorkspacePage() {
           }
         }
 
-        const me = await api.getMe().catch(() => null);
         if (alive) {
-          setData({ datasets, reports, analyses, analysisDetails, me });
+          setData((previous) =>
+            previous ? { ...previous, analysisDetails, me } : previous,
+          );
         }
       } catch (caught) {
         if (!alive) return;
@@ -263,6 +329,7 @@ export default function WorkspacePage() {
   const events = buildEvents(
     data.datasets,
     data.reports,
+    data.dashboards,
     data.analyses,
     data.analysisDetails,
   );
@@ -276,19 +343,14 @@ export default function WorkspacePage() {
         actions={
           <>
             <UploadDatasetButton
-              onUploaded={(dataset) => router.push(`/datasets/${dataset.id}`)}
+              onUploaded={(dataset) => router.push(`/datasets/${dataset.id}/schema`)}
             />
-            <Button
-              variant="outline"
-              onClick={() =>
-                document.getElementById("ask-souly")?.scrollIntoView({
-                  behavior: "smooth",
-                  block: "center",
-                })
-              }
-            >
-              <Sparkles aria-hidden /> Ask Souly
-            </Button>
+            <Link href="/dashboard">
+              <Button variant="outline"><LayoutGrid aria-hidden /> Create dashboard</Button>
+            </Link>
+            <Link href="/explore">
+              <Button variant="outline"><Compass aria-hidden /> Explore data</Button>
+            </Link>
           </>
         }
       />
@@ -308,32 +370,84 @@ export default function WorkspacePage() {
             icon={<Database aria-hidden />}
           />
           <MetricCard
+            label="Rows processed"
+            value={formatCompact(totalRows)}
+            detail={`Across ${formatInteger(data.datasets.length)} dataset${data.datasets.length === 1 ? "" : "s"}`}
+            icon={<Rows3 aria-hidden />}
+          />
+          <MetricCard
+            label="Active pipelines"
+            value={formatInteger(processingDatasets.length)}
+            detail={
+              processingDatasets.length > 0
+                ? "Processing now · view runs"
+                : `${readyDatasets.length} sources ready`
+            }
+            icon={<Activity aria-hidden />}
+          />
+          <MetricCard
             label="Recent analyses"
             value={formatInteger(data.analyses.length)}
             detail="Latest durable analysis records"
             icon={<MessageSquareText aria-hidden />}
-          />
-          <MetricCard
-            label="Reports"
-            value={formatInteger(data.reports.length)}
-            detail={
-              data.reports.length > 0
-                ? "Evidence-backed documents"
-                : "No reports composed yet"
-            }
-            icon={<FileText aria-hidden />}
-          />
-          <MetricCard
-            label="Rows available"
-            value={formatCompact(totalRows)}
-            detail={`Across ${formatInteger(data.datasets.length)} dataset${data.datasets.length === 1 ? "" : "s"}`}
-            icon={<Rows3 aria-hidden />}
           />
         </div>
       </section>
 
       <section className="mt-6 animate-enter">
         <AskSouly datasets={data.datasets} />
+      </section>
+
+      <section className="mt-5 animate-enter" aria-label="Suggested actions">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {data.datasets.length === 0 ? (
+            <SuggestedAction
+              icon={<Database aria-hidden />}
+              title="Start with a dataset"
+              description="Upload a CSV or Excel file. Review the detected schema before any analysis uses it."
+              href="/datasets"
+              action="Upload data"
+            />
+          ) : processingDatasets.length > 0 ? (
+            <SuggestedAction
+              icon={<Activity aria-hidden />}
+              title="Check processing runs"
+              description={`${processingDatasets.length} dataset${processingDatasets.length === 1 ? " is" : "s are"} still being ingested. Runs show the current backend state.`}
+              href="/runs"
+              action="View runs"
+            />
+          ) : (
+            <SuggestedAction
+              icon={<Compass aria-hidden />}
+              title={`Explore ${readyDatasets[0]?.name ?? "your data"}`}
+              description="Build a visual query from measured fields and inspect the validated SQL behind it."
+              href={readyDatasets[0] ? `/explore?dataset=${readyDatasets[0].id}` : "/explore"}
+              action="Open Explore"
+            />
+          )}
+          <SuggestedAction
+            icon={<LayoutGrid aria-hidden />}
+            title={data.dashboards.length === 0 ? "Create your first dashboard" : "Open your dashboards"}
+            description={
+              data.dashboards.length === 0
+                ? "Arrange verified KPIs, trends and breakdowns into a persistent analytical view."
+                : `${data.dashboards.length} dashboard${data.dashboards.length === 1 ? "" : "s"} in this workspace. Continue where you left off.`
+            }
+            href={data.dashboards[0] ? `/dashboard/${data.dashboards[0].id}` : "/dashboard"}
+            action={data.dashboards.length === 0 ? "New dashboard" : "Open dashboard"}
+          />
+          <SuggestedAction
+            icon={<FileText aria-hidden />}
+            title={data.reports.length === 0 ? "Communicate a finding" : "Continue a report"}
+            description={
+              data.reports.length === 0
+                ? "Turn a completed analysis into a structured report with evidence and export options."
+                : `${data.reports.length} report${data.reports.length === 1 ? "" : "s"} available, built from verified analyses.`
+            }
+            href={data.reports[0] ? `/reports/${data.reports[0].id}` : "/reports"}
+            action={data.reports.length === 0 ? "Go to Reports" : "Open report"}
+          />
+        </div>
       </section>
 
       <section className="mt-5 grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">

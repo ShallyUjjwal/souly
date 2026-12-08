@@ -568,7 +568,7 @@ class InvestigationRunner:
             cols = self.db.query(DataColumn).filter_by(dataset_id=entry.dataset_id).all()
             lines.append(
                 f"- table {entry.dataset.name} (role: {entry.role or 'unknown'}): "
-                + ", ".join(f"{c.column_name} ({c.detected_type})" for c in cols[:20])
+                + ", ".join(f"{c.column_name} ({c.effective_type})" for c in cols[:20])
             )
         applied = (
             self.db.query(ModelSuggestion)

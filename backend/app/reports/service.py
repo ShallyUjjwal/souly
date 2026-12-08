@@ -17,6 +17,8 @@ import hashlib
 import json
 import logging
 import uuid
+from datetime import datetime
+from typing import Any
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -27,6 +29,8 @@ from app.models.report import ANALYSIS_BACKED_BLOCK_TYPES
 from app.reports.schemas import (
     AddAnalysisRequest,
     AddAnalysisResponse,
+    ApplyStructureRequest,
+    ApplyStructureResponse,
     AvailableAnalysis,
     AvailableAnalysesResponse,
     RemoveAnalysisResponse,
@@ -37,6 +41,7 @@ from app.reports.schemas import (
     ReportCreate,
     ReportDetail,
     ReportFromDashboardRequest,
+    PrepareSummaryResponse,
     ReportSectionCreate,
     ReportSectionEntry,
     ReportSectionReorder,
@@ -52,11 +57,44 @@ from app.utils.errors import NotFoundError, SoulyError, ValidationFailedError
 logger = logging.getLogger(__name__)
 
 _MAX_TEXT_CONTENT_CHARS = 20_000
+# Provenance keys a text block may carry (AI action that wrote it, analyses it
+# draws on). Presentation metadata only -- never authoritative values.
+_TEXT_PROVENANCE_KEYS = ("ai_action_id", "source_analysis_ids")
+_TEXT_VARIANTS = ("paragraph", "heading", "executive_summary", "conclusion")
+# Result column types a KPI may show as its single verified value.
+_KPI_NUMERIC_TYPES = ("integer", "numeric", "float", "decimal", "double", "number", "int")
 
 
 class ReportService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, *, autocommit: bool = True):
         self.db = db
+        # autocommit=False lets a caller (AI apply, structure apply) run several
+        # mutations as ONE transaction: each step only flushes, the caller
+        # commits once or rolls everything back.
+        self.autocommit = autocommit
+
+    def _save(self) -> None:
+        if self.autocommit:
+            self.db.commit()
+        else:
+            self.db.flush()
+
+    @staticmethod
+    def _check_fresh(row, expected_updated_at: datetime | None, what: str) -> None:
+        """Optimistic concurrency: refuse an edit made against an older copy."""
+        if expected_updated_at is None:
+            return
+        current = row.updated_at
+        if current is None or current != expected_updated_at:
+            raise SoulyError(
+                code="REPORT_EDIT_CONFLICT",
+                message=(
+                    f"This {what} was changed somewhere else (another tab or person) after you opened it. "
+                    "Your edit was not saved. Reload to see the latest version, then reapply your change."
+                ),
+                status_code=409,
+                details={"current_updated_at": current.isoformat() if current else None},
+            )
 
     # ------------------------------------------------------------------ helpers
 
@@ -137,13 +175,24 @@ class ReportService:
         return None
 
     def _validate_analysis_for_report(self, report: Report, analysis_id: uuid.UUID) -> Analysis:
-        """The analysis-reference gate (spec §12, §30): must exist, be
-        completed (verified), and belong to the report's source scope."""
+        """The analysis-reference gate (spec §12, §30): must exist, be visible
+        to the caller, be completed (verified), and belong to the report's
+        source scope. An analysis id from a request BODY is authorized exactly
+        like a path id: one outside the caller's workspace is reported as not
+        found, so ids from other workspaces cannot be probed."""
+        from app.authorization import assert_analysis_access
+
         analysis = self.db.get(Analysis, analysis_id)
         if analysis is None:
             raise NotFoundError(
                 code="ANALYSIS_NOT_FOUND", message="This analysis does not exist."
             )
+        try:
+            assert_analysis_access(self.db, analysis_id, "viewer")
+        except NotFoundError:
+            raise NotFoundError(
+                code="ANALYSIS_NOT_FOUND", message="This analysis does not exist."
+            ) from None
         if analysis.execution_status != "completed":
             raise ValidationFailedError(
                 code="ANALYSIS_NOT_VERIFIED",
@@ -160,9 +209,15 @@ class ReportService:
     # ------------------------------------------------------------- validation
 
     @staticmethod
-    def _validate_content(block_type: str, content: dict | None) -> dict | None:
+    def _validate_content(
+        block_type: str, content: dict | None, existing: dict | None = None
+    ) -> dict | None:
         """Presentation-only content, validated per block type. Analysis-backed
-        blocks never carry content (their values come from the Analysis)."""
+        blocks never carry content (their values come from the Analysis).
+
+        `existing` is the stored content when a block is EDITED: a text edit
+        that only sends a new body keeps the block's variant (an executive
+        summary stays an executive summary) and its provenance keys."""
         from app.models.report import ANALYSIS_BACKED_BLOCK_TYPES
 
         if block_type in ANALYSIS_BACKED_BLOCK_TYPES:
@@ -181,17 +236,18 @@ class ReportService:
                 raise ValidationFailedError(
                     code="INVALID_BLOCK", message="The text block is too long."
                 )
-            variant = content.get("variant", "paragraph")
-            if variant not in ("paragraph", "heading", "executive_summary", "conclusion"):
+            previous = existing if isinstance(existing, dict) else {}
+            variant = content.get("variant") or previous.get("variant") or "paragraph"
+            if variant not in _TEXT_VARIANTS:
                 raise ValidationFailedError(
                     code="INVALID_BLOCK", message="Unsupported text block variant."
                 )
             # Phase 24: optional AI provenance keys are preserved (never
             # required, never authoritative -- the body is presentation text).
             preserved = {
-                key: content[key]
-                for key in ("ai_action_id", "source_analysis_ids")
-                if key in content
+                key: content[key] if key in content else previous[key]
+                for key in _TEXT_PROVENANCE_KEYS
+                if key in content or key in previous
             }
             return {"body": content["body"].strip(), "variant": variant, **preserved}
         if block_type == "title":
@@ -317,6 +373,7 @@ class ReportService:
         rendered: list[ReportBlockRendered] = []
         for block in blocks:
             base = ReportBlockRendered.model_validate(block)
+            self._hydrate_presentation_summary(base, block)
             if block.analysis_id is not None:
                 analysis = analyses_by_id.get(block.analysis_id)
                 if analysis is not None and analysis.execution_status == "completed":
@@ -360,13 +417,14 @@ class ReportService:
 
     def update_report(self, report_id: uuid.UUID, payload: ReportUpdate) -> Report:
         report = self._get_report(report_id)
+        self._check_fresh(report, payload.expected_updated_at, "report")
         if "name" in payload.model_fields_set and payload.name is not None:
             report.name = payload.name.strip()
         if "description" in payload.model_fields_set:
             report.description = payload.description
         if "status" in payload.model_fields_set and payload.status is not None:
             report.status = payload.status
-        self.db.commit()
+        self._save()
         self.db.refresh(report)
         return report
 
@@ -454,11 +512,12 @@ class ReportService:
     ) -> ReportSection:
         report = self._get_report(report_id)
         section = self._get_section(report, section_id)
+        self._check_fresh(section, payload.expected_updated_at, "section")
         if "title" in payload.model_fields_set and payload.title is not None:
             section.title = payload.title.strip()
         if "description" in payload.model_fields_set:
             section.description = payload.description
-        self.db.commit()
+        self._save()
         self.db.refresh(section)
         return section
 
@@ -480,7 +539,7 @@ class ReportService:
             )
         for position, sid in enumerate(payload.section_ids):
             sections[sid].position = position
-        self.db.commit()
+        self._save()
         return sorted(sections.values(), key=lambda s: s.position)
 
     # ------------------------------------------------------------------ blocks
@@ -494,6 +553,143 @@ class ReportService:
         max_position = query.scalar()
         return (max_position + 1) if max_position is not None else 0
 
+    def _variant_blocks(self, report_id: uuid.UUID, variant: str) -> list[ReportBlock]:
+        """Every text block of one narrative variant, oldest position first.
+        Queried (not report.blocks) so it also sees rows flushed earlier in
+        the same transaction."""
+        rows = (
+            self.db.query(ReportBlock)
+            .filter(ReportBlock.report_id == report_id, ReportBlock.block_type == "text")
+            .all()
+        )
+        return sorted(
+            [b for b in rows if isinstance(b.content, dict) and b.content.get("variant") == variant],
+            key=lambda b: (b.position, str(b.id)),
+        )
+
+    def upsert_executive_summary(
+        self, report: Report, summary: str, provenance: dict[str, Any] | None = None
+    ) -> ReportBlock:
+        """Store the executive summary at the report start, replacing any
+        existing summary block instead of appending a duplicate. This is the
+        ONE write path for executive summaries: the deterministic generator
+        and an applied AI suggestion both land here, so the report always has
+        at most one summary, first in the report-start group.
+
+        `provenance` (AI action id, source analysis ids) replaces the stored
+        provenance; without it, stale AI provenance is dropped because the
+        text is no longer the AI's."""
+        body = (summary or "").strip()
+        if not body:
+            raise ValidationFailedError(code="INVALID_BLOCK", message="The executive summary is empty.")
+        summary_blocks = self._variant_blocks(report.id, "executive_summary")
+        if summary_blocks:
+            block = summary_blocks[0]
+            for duplicate in summary_blocks[1:]:
+                self.db.delete(duplicate)
+        else:
+            block = ReportBlock(
+                report_id=report.id,
+                block_type="text",
+                title="Executive Summary",
+                width=1,
+            )
+            self.db.add(block)
+
+        block.section_id = None
+        block.position = 0
+        block.content = {
+            "body": body[:_MAX_TEXT_CONTENT_CHARS],
+            "variant": "executive_summary",
+            **{k: v for k, v in (provenance or {}).items() if k in _TEXT_PROVENANCE_KEYS},
+        }
+        if not block.title:
+            block.title = "Executive Summary"
+
+        # The report-start group is ordered by position; keep the summary first
+        # and preserve the relative order of every other unsectioned block.
+        self.db.flush()
+        other_unsectioned = (
+            self.db.query(ReportBlock)
+            .filter(
+                ReportBlock.report_id == report.id,
+                ReportBlock.section_id.is_(None),
+                ReportBlock.id != block.id,
+            )
+            .order_by(ReportBlock.position, ReportBlock.id)
+            .all()
+        )
+        for position, other in enumerate(other_unsectioned, start=1):
+            other.position = position
+
+        self._save()
+        self.db.refresh(block)
+        return block
+
+    def _existing_analysis_block(
+        self, report_id: uuid.UUID, analysis_id: uuid.UUID, block_type: str
+    ) -> ReportBlock | None:
+        """The block that already shows this analysis as this block type.
+        A report may show one analysis as a KPI AND a chart, but never as two
+        identical blocks: that is the analysis-reference dedupe rule."""
+        return (
+            self.db.query(ReportBlock)
+            .filter_by(report_id=report_id, analysis_id=analysis_id, block_type=block_type)
+            .order_by(ReportBlock.position, ReportBlock.id)
+            .first()
+        )
+
+    @staticmethod
+    def _kpi_metric_columns(analysis: Analysis | None) -> list[str] | None:
+        """Numeric columns a KPI may show, or None when the result is not a
+        single row (a grouped result has no one verified KPI value)."""
+        if analysis is None or analysis.execution_status != "completed":
+            return None
+        result = (analysis.result_metadata or {}).get("result") or {}
+        rows = result.get("rows")
+        columns = result.get("columns")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(columns, list):
+            return None
+        return [
+            c["name"]
+            for c in columns
+            if isinstance(c, dict) and isinstance(c.get("name"), str) and c.get("type") in _KPI_NUMERIC_TYPES
+        ]
+
+    def _validate_configuration(
+        self, block_type: str, configuration: dict | None, analysis: Analysis | None
+    ) -> dict | None:
+        """Block configuration is presentation state with a closed vocabulary.
+        Today only a KPI has one: {"metric": <numeric column>} picks which
+        verified value a one-row, multi-metric result shows."""
+        if not configuration:
+            return None
+        if block_type != "kpi":
+            raise ValidationFailedError(
+                code="INVALID_BLOCK_CONFIGURATION",
+                message="This block type has no configurable options.",
+            )
+        unknown = set(configuration) - {"metric"}
+        metric = configuration.get("metric")
+        if unknown or not isinstance(metric, str) or not metric.strip():
+            raise ValidationFailedError(
+                code="INVALID_BLOCK_CONFIGURATION",
+                message="A KPI block can only be configured with the metric it shows.",
+            )
+        allowed = self._kpi_metric_columns(analysis)
+        if allowed is None:
+            raise ValidationFailedError(
+                code="INVALID_BLOCK_CONFIGURATION",
+                message="A KPI metric can only be chosen for a single-row verified result.",
+            )
+        if metric not in allowed:
+            raise ValidationFailedError(
+                code="INVALID_BLOCK_CONFIGURATION",
+                message="The KPI metric must be one of the analysis result's numeric columns.",
+                details={"allowed_metrics": allowed},
+            )
+        return {"metric": metric}
+
     def add_block(self, report_id: uuid.UUID, payload: ReportBlockCreate) -> ReportBlock:
         report = self._get_report(report_id)
         section_id = payload.section_id
@@ -501,13 +697,26 @@ class ReportService:
             self._get_section(report, section_id)
 
         content = self._validate_content(payload.block_type, payload.content)
-        if payload.block_type in ("kpi", "chart", "table", "insight", "possible_driver", "analysis"):
+        analysis = None
+        if payload.block_type in ANALYSIS_BACKED_BLOCK_TYPES:
             if payload.analysis_id is None:
                 raise ValidationFailedError(
                     code="INVALID_BLOCK",
                     message="This block type must reference an existing analysis.",
                 )
-            self._validate_analysis_for_report(report, payload.analysis_id)
+            analysis = self._validate_analysis_for_report(report, payload.analysis_id)
+            if self._existing_analysis_block(report.id, analysis.id, payload.block_type) is not None:
+                raise SoulyError(
+                    code="DUPLICATE_ANALYSIS_BLOCK",
+                    message=f"This analysis is already in the report as a {payload.block_type} block.",
+                    status_code=409,
+                )
+        elif payload.analysis_id is not None:
+            raise ValidationFailedError(
+                code="INVALID_BLOCK",
+                message="Only analysis-backed blocks can reference an analysis.",
+            )
+        configuration = self._validate_configuration(payload.block_type, payload.configuration, analysis)
 
         block = ReportBlock(
             report_id=report.id,
@@ -519,10 +728,10 @@ class ReportService:
             content=content,
             position=self._next_block_position(report.id, section_id),
             width=payload.width,
-            configuration=payload.configuration,
+            configuration=configuration,
         )
         self.db.add(block)
-        self.db.commit()
+        self._save()
         self.db.refresh(block)
         return block
 
@@ -531,6 +740,7 @@ class ReportService:
     ) -> ReportBlock:
         report = self._get_report(report_id)
         block = self._get_block(report, block_id)
+        self._check_fresh(block, payload.expected_updated_at, "block")
 
         if "section_id" in payload.model_fields_set and payload.section_id != block.section_id:
             if payload.section_id is not None:
@@ -544,10 +754,13 @@ class ReportService:
         if "width" in payload.model_fields_set and payload.width is not None:
             block.width = payload.width
         if "configuration" in payload.model_fields_set:
-            block.configuration = payload.configuration
+            analysis = self.db.get(Analysis, block.analysis_id) if block.analysis_id else None
+            block.configuration = self._validate_configuration(
+                block.block_type, payload.configuration, analysis
+            )
         if "content" in payload.model_fields_set:
-            block.content = self._validate_content(block.block_type, payload.content)
-        self.db.commit()
+            block.content = self._validate_content(block.block_type, payload.content, block.content)
+        self._save()
         self.db.refresh(block)
         return block
 
@@ -589,10 +802,19 @@ class ReportService:
         if payload.section_id is not None:
             self._get_section(report, payload.section_id)
         analysis = self._validate_analysis_for_report(report, payload.analysis_id)
-        if payload.block_type not in ("kpi", "chart", "table", "insight", "possible_driver", "analysis"):
+        if payload.block_type not in ANALYSIS_BACKED_BLOCK_TYPES:
             raise ValidationFailedError(
                 code="INVALID_BLOCK",
                 message="Only analysis-backed block types can be added this way.",
+            )
+        existing = self._existing_analysis_block(report.id, analysis.id, payload.block_type)
+        if existing is not None:
+            # Idempotent: a double click or a repeated "Add to report" returns
+            # the block the report already has instead of a duplicate.
+            return AddAnalysisResponse(
+                block=self._render_block(existing),
+                section_id=existing.section_id,
+                already_present=True,
             )
         block = ReportBlock(
             report_id=report.id,
@@ -607,19 +829,107 @@ class ReportService:
         self.db.refresh(block)
         return AddAnalysisResponse(block=self._render_block(block), section_id=payload.section_id)
 
-    def prepare_analysis_summary(self, report_id, payload):
+    # ------------------------------------------------- structure (atomic apply)
+
+    def _insert_structure_block(
+        self, report: Report, section: ReportSection, analysis: Analysis, block_type: str, position: int
+    ) -> ReportBlock:
+        block = ReportBlock(
+            report_id=report.id,
+            section_id=section.id,
+            block_type=block_type,
+            analysis_id=analysis.id,
+            title=analysis.user_question[:255],
+            position=position,
+        )
+        self.db.add(block)
+        self.db.flush()
+        return block
+
+    def apply_structure(self, report_id: uuid.UUID, payload: ApplyStructureRequest) -> ApplyStructureResponse:
+        """Applies a reviewed structure in ONE transaction.
+
+        Every analysis id is validated (exists, visible to the caller,
+        completed, same source) BEFORE anything is written; any failure while
+        writing rolls the whole structure back, so a report is never left
+        with half of a structure. Repeated ids and analyses the report already
+        shows as this block type are skipped, never duplicated."""
+        report = self._get_report(report_id)
+        already_in_report = {
+            row[0]
+            for row in self.db.query(ReportBlock.analysis_id)
+            .filter(
+                ReportBlock.report_id == report.id,
+                ReportBlock.block_type == payload.block_type,
+                ReportBlock.analysis_id.isnot(None),
+            )
+            .all()
+        }
+        seen: set[uuid.UUID] = set()
+        skipped: list[uuid.UUID] = []
+        plan: list[tuple[Any, list[Analysis]]] = []
+        for requested in payload.sections:
+            analyses: list[Analysis] = []
+            for analysis_id in requested.analysis_ids:
+                if analysis_id in seen:
+                    continue  # listed twice: placed once, where it first appears
+                seen.add(analysis_id)
+                analysis = self._validate_analysis_for_report(report, analysis_id)
+                if analysis.id in already_in_report:
+                    skipped.append(analysis_id)
+                    continue
+                analyses.append(analysis)
+            # A section whose analyses are all already in the report would be
+            # an empty duplicate heading; an explicitly empty section is kept.
+            if requested.analysis_ids and not analyses:
+                continue
+            plan.append((requested, analyses))
+
+        max_position = (
+            self.db.query(func.max(ReportSection.position)).filter_by(report_id=report.id).scalar()
+        )
+        next_position = (max_position + 1) if max_position is not None else 0
+        added = 0
+        try:
+            for offset, (requested, analyses) in enumerate(plan):
+                section = ReportSection(
+                    report_id=report.id,
+                    title=requested.title,
+                    description=requested.description,
+                    position=next_position + offset,
+                )
+                self.db.add(section)
+                self.db.flush()
+                for block_position, analysis in enumerate(analyses):
+                    self._insert_structure_block(report, section, analysis, payload.block_type, block_position)
+                    added += 1
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            logger.exception("report_structure_apply_failed report_id=%s", report.id)
+            raise
+        logger.info(
+            "report_structure_applied report_id=%s sections=%d analyses=%d skipped=%d",
+            report.id, len(plan), added, len(skipped),
+        )
+        return ApplyStructureResponse(
+            report=self.get_report_detail(report.id),
+            created_sections=len(plan),
+            added_analyses=added,
+            skipped_analysis_ids=skipped,
+        )
+
+    def prepare_analysis_summary(self, report_id, block_id, payload):
         """Create a presentation-only summary for ONE analysis block."""
         report = self._get_report(report_id)
         if payload.section_id is not None:
             self._get_section(report, payload.section_id)
 
-        block = self.db.query(ReportBlock).filter_by(
-            report_id=report.id, analysis_id=payload.analysis_id
-        ).first()
-        if block is None:
-            raise NotFoundError(
-                code="REPORT_BLOCK_NOT_FOUND",
-                message="Attach this analysis to a block first (use + Add analysis).",
+        block = self._get_block(report, block_id)
+        if block.analysis_id != payload.analysis_id:
+            raise ValidationFailedError(
+                code="INVALID_BLOCK",
+                message="The block does not reference the requested analysis.",
             )
         if block.block_type not in ANALYSIS_BACKED_BLOCK_TYPES:
             raise ValidationFailedError(
@@ -646,17 +956,12 @@ class ReportService:
             "key_observation": key_observation,
             "source_question": source_question,
             "source_analysis_id": str(analysis.id),
+            "evidence": evidence[:12],
         }
         block.content = content
         self.db.commit()
         self.db.refresh(block)
-        rendered = self._render_block(block)
-        rendered.summary = summary
-        rendered.summary_source_analysis_id = str(analysis.id)
-        rendered.key_observation = key_observation
-        rendered.evidence = evidence[:12]
-        rendered.source_question = source_question
-        return PrepareSummaryResponse(block=rendered)
+        return PrepareSummaryResponse(block=self._render_block(block))
 
     def _summarize_analysis(self, analysis):
         """Deterministic summary + strongest key observation + evidence lines
@@ -668,6 +973,7 @@ class ReportService:
         key_observation = (analysis.insights or {}).get("summary") or analysis_summary
 
         lines = []
+        facts = None
         result_data = (analysis.result_metadata or {}).get("result")
         if result_data:
             try:
@@ -680,7 +986,7 @@ class ReportService:
 
         for insight in (analysis.insights or {}).get("key_insights", []) or []:
             statement = insight.get("statement")
-            if statement and statement_numbers_are_supported(statement, facts.numeric_values()):
+            if statement and facts is not None and statement_numbers_are_supported(statement, facts.numeric_values()):
                 lines.append(statement)
 
         for driver in (analysis.insights or {}).get("possible_drivers", []) or []:
@@ -710,69 +1016,6 @@ class ReportService:
         )
         self.db.commit()
         return RemoveAnalysisResponse(removed=deleted > 0)
-
-    def generate_conclusion(self, report_id, payload):
-        """Compose a verified conclusion for the whole report.
-
-        Returns the action as a SUGGESTION. Every number is verified against the
-        report deterministic verified facts before the text is returned;
-        unsupported numbers degrade to the deterministic verified-evidence
-        conclusion instead of being shipped.
-        """
-        report = self._get_report(report_id)
-        analyses = [
-            a for a in (
-                self.db.query(Analysis).filter_by(report_id=report.id).all()
-            )
-            if a.execution_status == "completed"
-        ]
-        if not analyses:
-            raise ValidationFailedError(
-                code="REPORT_EMPTY",
-                message="Add verified analyses to this report before generating a conclusion.",
-            )
-
-        result, proposed, reason = self._compose_conclusion(report, analyses)
-
-        if not result.get("supported"):
-            verified_values = self._verified_values(report)
-            if not statement_numbers_are_supported(result.get("text", ""), verified_values):
-                fallback = []
-                for a in analyses:
-                    facts = extract_verified_facts(a.result_metadata.get("result") or AnalysisResult())
-                    fallback.extend(facts.as_context_lines()[:4])
-                result = {
-                    "text": " ".join(fallback)[:2000] or "No verified findings to conclude yet.",
-                    "target": "report.conclusion",
-                    "claims": [],
-                    "supported": True,
-                }
-                proposed = {"text": result["text"]}
-                reason = "AI conclusion contained unsupported numbers; deterministic verified conclusion applied."
-
-        action = ReportAIAction(
-            report_id=report.id,
-            action_type="conclusion",
-            input_context_hash=hashlib.sha256(
-                json.dumps(
-                    {
-                        "report": str(report.id),
-                        "updated_at": report.updated_at.isoformat(),
-                        "request": payload.request or "",
-                    },
-                    sort_keys=True,
-                ).encode()
-            ).hexdigest(),
-            request_text=payload.request,
-            proposed_changes=proposed,
-            result=result,
-            reason=reason,
-            status="suggested",
-        )
-        self.db.add(action)
-        self.db.commit()
-        self.db.refresh(action)
-        return GenerateConclusionResponse(action=ReportAIActionEntry.model_validate(action))
 
     def available_analyses(self, report_id: uuid.UUID) -> AvailableAnalysesResponse:
         """Existing verified analyses compatible with the report's source --
@@ -810,33 +1053,36 @@ class ReportService:
 
     # Report-level presentation fields derived from verified analyses.
     def _report_summary_blocks(self, report):
-        """Build report-level presentation fields from verified analyses."""
-        analyses = [
-            self.db.get(Analysis, b.analysis_id)
-            for b in report.blocks
-            if b.analysis_id is not None
-        ]
-        analyses = [a for a in analyses if a is not None and a.execution_status == "completed"]
+        """Build report-level presentation fields from verified analyses.
 
-        # Executive summary: deterministic first, AI second.
+        A report may legitimately reference the same analysis as both a KPI and
+        a chart; presentation aggregates count the analysis once.
+        """
+        analyses_by_id: dict[uuid.UUID, Analysis] = {}
+        for block in report.blocks:
+            if block.analysis_id is None or block.analysis_id in analyses_by_id:
+                continue
+            analysis = self.db.get(Analysis, block.analysis_id)
+            if analysis is not None and analysis.execution_status == "completed":
+                analyses_by_id[block.analysis_id] = analysis
+        analyses = list(analyses_by_id.values())
+
+        # Executive summary: deterministic verified-evidence text. Report
+        # detail is a synchronous read and must never invoke an async AI call
+        # (the AI assistant has its own explicit, reviewable endpoint).
         exec_summary = None
         if analyses:
+            from app.reports.ai_summary import _fallback_summary
+
             try:
-                exec_summary, _, _ = generate_executive_summary(
-                    self.db, report, None
-                )
+                exec_summary = _fallback_summary(analyses)
             except Exception:
+                logger.exception("report_executive_summary_failed report_id=%s", report.id)
                 exec_summary = None
 
-        # Conclusion: AI-composed, verified, stored as a presentation field.
+        # AI conclusions are suggestions created through /ai/conclusion; the
+        # report read model never fabricates or asynchronously generates one.
         conclusion = None
-        if analyses:
-            try:
-                result, proposed, _ = self._compose_conclusion(report, analyses)
-                if result.get("supported"):
-                    conclusion = result.get("text")
-            except Exception:
-                conclusion = None
 
         # Report-level KPI derivation: aggregate verified numeric values from
         # the source analyses into report KPI chips.
@@ -866,20 +1112,6 @@ class ReportService:
             "kpi_verified_value_count": kpi_verified_value_count,
             "report_check": report_check,
         }
-
-    def _compose_conclusion(self, report, analyses):
-        """Ask the existing Phase 24 assistant for a conclusion."""
-        context = self._build_report_context(report)
-        verified_values = self._verified_values(report)
-        analysis_ids = {str(a.id) for a in analyses}
-
-        from app.reports.ai_assistant import AIReportAssistantService
-
-        service = AIReportAssistantService(self.db, None)
-        result, proposed, reason = service._conclusion(
-            report, context, verified_values, analysis_ids
-        )
-        return result, proposed, reason
 
     def _deterministic_report_check(self, report):
         """Deterministic report quality check. Categories only (no score)."""
@@ -964,6 +1196,7 @@ class ReportService:
         # reader sees beneath the chart; it traces every statement to the
         # verified result.
         lines: list[str] = []
+        facts = None
         result_data = (analysis.result_metadata or {}).get("result")
         if result_data:
             try:
@@ -976,7 +1209,7 @@ class ReportService:
 
         for insight in (analysis.insights or {}).get("key_insights", []) or []:
             statement = insight.get("statement")
-            if statement and statement_numbers_are_supported(statement, facts.numeric_values()):
+            if statement and facts is not None and statement_numbers_are_supported(statement, facts.numeric_values()):
                 lines.append(statement)
 
         for driver in (analysis.insights or {}).get("possible_drivers", []) or []:
@@ -1018,6 +1251,7 @@ class ReportService:
         to analysis-backed blocks so the document renderer can show summary +
         insight + evidence beside the chart."""
         rendered = ReportBlockRendered.model_validate(block)
+        self._hydrate_presentation_summary(rendered, block)
         if block.analysis_id is not None:
             analysis = self.db.get(Analysis, block.analysis_id)
             if analysis is not None and analysis.execution_status == "completed":
@@ -1026,6 +1260,39 @@ class ReportService:
                 rendered.analysis = None
                 rendered.analysis_available = False
         return rendered
+
+    @staticmethod
+    def _hydrate_presentation_summary(rendered: ReportBlockRendered, block: ReportBlock) -> None:
+        """Restore persisted presentation fields after reload.
+
+        prepare-summary stores the reader-facing values in the block's JSON
+        content; GET report detail must expose them again as typed fields.
+        """
+        content = block.content if isinstance(block.content, dict) else {}
+
+        summary = content.get("summary_text") or content.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            rendered.summary = summary
+
+        source_analysis_id = content.get("source_analysis_id")
+        if not source_analysis_id and block.analysis_id is not None:
+            source_analysis_id = str(block.analysis_id)
+        if isinstance(source_analysis_id, str) and source_analysis_id:
+            rendered.summary_source_analysis_id = source_analysis_id
+
+        key_observation = content.get("key_observation")
+        if isinstance(key_observation, str) and key_observation.strip():
+            rendered.key_observation = key_observation
+
+        source_question = content.get("source_question")
+        if isinstance(source_question, str) and source_question.strip():
+            rendered.source_question = source_question
+
+        evidence = content.get("evidence")
+        if isinstance(evidence, list):
+            rendered.evidence = [
+                line for line in evidence if isinstance(line, str) and line.strip()
+            ][:12]
 
     # ------------------------------------------------------- from a dashboard
 
@@ -1059,20 +1326,27 @@ class ReportService:
         self.db.flush()
 
         block_type_map = {"kpi": "kpi", "chart": "chart", "table": "table", "insight": "insight"}
-        for position, item in enumerate(items):
+        placed: set[tuple[uuid.UUID, str]] = set()
+        position = 0
+        for item in items:
             analysis = self.db.get(Analysis, item.analysis_id)
             if analysis is None or analysis.execution_status != "completed":
                 continue  # skip incompatible items; the report stays coherent
+            block_type = block_type_map.get(item.item_type, "analysis")
+            if (analysis.id, block_type) in placed:
+                continue  # the same analysis shown the same way twice: keep one
+            placed.add((analysis.id, block_type))
             self.db.add(
                 ReportBlock(
                     report_id=report.id,
                     section_id=section.id,
-                    block_type=block_type_map.get(item.item_type, "analysis"),
+                    block_type=block_type,
                     analysis_id=item.analysis_id,
                     title=item.title or analysis.user_question[:255],
                     position=position,
                 )
             )
+            position += 1
         self.db.commit()
         self.db.refresh(report)
         logger.info("report_created_from_dashboard report_id=%s dashboard_id=%s", report.id, dashboard.id)

@@ -49,6 +49,10 @@ jobs:
         run: alembic check
       - name: Downgrade/upgrade round trip
         run: alembic downgrade base && alembic upgrade head
+      - name: Evaluation assets are current (content-addressed fixtures, 60 cases)
+        run: python -m app.evaluation.cli verify
+      - name: Deterministic evaluation gate (60 cases through the real pipeline)
+        run: python -m pytest tests/test_evaluation_pipeline.py -q
       - name: Test suite (offline; live AI tests stay skipped)
         run: python -m pytest -q
       - name: Dependency vulnerabilities
@@ -73,6 +77,25 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+
+  containers:
+    name: Compose (config + images build)
+    runs-on: ubuntu-latest
+    env:
+      # CI-only values. These only validate interpolation and image builds;
+      # this job never starts services or publishes an image.
+      POSTGRES_PASSWORD: ci-only-postgres-password
+      SOULY_API_KEY: ci-only-server-key-at-least-32-characters-long
+      AUTH_JWT_SECRET: ci-only-signing-secret-at-least-32-characters
+      CORS_ORIGINS: http://localhost:3000
+      PUBLIC_BASE_URL: http://localhost:3000
+      ENVIRONMENT: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose configuration is valid
+        run: docker compose config --quiet
+      - name: Production images build
+        run: docker compose build backend frontend
 
   secrets:
     name: Secret scan

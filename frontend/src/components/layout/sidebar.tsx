@@ -2,25 +2,32 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Building2,
+  ClipboardCheck,
+  Compass,
   Database,
   FileText,
+  GitBranch,
   HelpCircle,
   Home,
+  History,
   LayoutGrid,
-  MessageSquareText,
+  Lightbulb,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  SearchCheck,
   Settings,
+  Sparkles,
+  UserRound,
   X,
 } from "lucide-react";
 
 import { api, getCachedAnalysisEntries } from "@/lib/api";
-import type { RecentAnalysisEntry } from "@/lib/types";
+import type { MeResponse, RecentAnalysisEntry } from "@/lib/types";
+import { setWorkspaceId } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -34,19 +41,34 @@ type NavItem = {
 
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
-    label: "Workspace",
+    label: "WORKSPACE",
     items: [
       { href: "/", label: "Home", icon: Home, exact: true },
-      { href: "/analyst", label: "AI Analyst", icon: SearchCheck },
-      { href: "/datasets", label: "Datasets", icon: Database },
-      { href: "/reports", label: "Reports", icon: FileText },
+      { href: "/datasets", label: "Data", icon: Database },
+      { href: "/explore", label: "Explore", icon: Compass },
       { href: "/dashboard", label: "Dashboards", icon: LayoutGrid },
-      { href: "/models", label: "Data models", icon: Network },
-      { href: "/conversations", label: "Conversations", icon: MessageSquareText },
+      { href: "/reports", label: "Reports", icon: FileText },
+      { href: "/reviews", label: "Reviews", icon: ClipboardCheck },
+      { href: "/models", label: "Models", icon: Network },
     ],
   },
   {
-    label: "Account",
+    label: "DATA ENGINEERING",
+    items: [
+      { href: "/sources", label: "Sources", icon: Database },
+      { href: "/pipelines", label: "Pipelines", icon: GitBranch },
+      { href: "/runs", label: "Runs", icon: History },
+    ],
+  },
+  {
+    label: "INTELLIGENCE",
+    items: [
+      { href: "/ask", label: "Ask Souly", icon: Sparkles },
+      { href: "/insights", label: "Insights", icon: Lightbulb },
+    ],
+  },
+  {
+    label: "ACCOUNT",
     items: [
       { href: "/settings", label: "Settings", icon: Settings },
       { href: "/help", label: "Help", icon: HelpCircle },
@@ -70,6 +92,7 @@ export function SidebarContent({
 }) {
   const pathname = usePathname();
   const [recent, setRecent] = useState<RecentAnalysisEntry[]>([]);
+  const [me, setMe] = useState<MeResponse | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -91,6 +114,21 @@ export function SidebarContent({
       alive = false;
     };
   }, [pathname]);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .getMe()
+      .then((response) => {
+        if (alive) setMe(response);
+      })
+      .catch(() => {
+        // The shell stays usable; backend authorization still fails closed.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const linkClass = (active: boolean) =>
     cn(
@@ -130,7 +168,7 @@ export function SidebarContent({
       </div>
 
       <div className={cn("pb-2", collapsed ? "px-2" : "px-3")}>
-        <Link href="/" onClick={onNavigate} className="block" aria-label="New analysis">
+        <Link href="/explore" onClick={onNavigate} className="block" aria-label="New exploration">
           <Button
             className={cn(
               "w-full",
@@ -138,7 +176,7 @@ export function SidebarContent({
             )}
           >
             <Plus aria-hidden />
-            {!collapsed ? <span>New analysis</span> : null}
+            {!collapsed ? <span>New exploration</span> : null}
           </Button>
         </Link>
       </div>
@@ -204,29 +242,89 @@ export function SidebarContent({
         ) : null}
       </nav>
 
-      {onToggle ? (
-        <div className={cn("border-t border-border p-2", collapsed && "flex justify-center")}>
-          <button
-            type="button"
-            onClick={onToggle}
-            className={cn(
-              "flex h-8 items-center gap-2 rounded-control text-xs text-subtle-foreground transition-colors hover:bg-surface/70 hover:text-foreground",
-              collapsed ? "w-9 justify-center" : "w-full px-2.5",
-            )}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            {collapsed ? (
-              <PanelLeftOpen className="size-4" aria-hidden />
-            ) : (
-              <>
-                <PanelLeftClose className="size-4" aria-hidden />
-                <span className="flex-1 text-left">Collapse</span>
-              </>
-            )}
-          </button>
+      <div className={cn("border-t border-border p-2", collapsed && "flex flex-col items-center gap-1")}>
+        {!collapsed ? (
+          <label className="mb-1 block px-1">
+            <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle-foreground">
+              Workspace
+            </span>
+            <select
+              value={me?.current_workspace_id ?? ""}
+              onChange={(event) => {
+                if (!event.target.value) return;
+                setWorkspaceId(event.target.value);
+                window.location.reload();
+              }}
+              aria-label="Switch workspace"
+              className="mt-1 h-8 w-full rounded-control border border-border bg-surface px-2 text-xs text-foreground outline-none focus:border-border-strong"
+            >
+              {(me?.workspaces ?? []).length === 0 ? (
+                <option value="">Souly workspace</option>
+              ) : (
+                me?.workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+        ) : (
+          <Tooltip label="Workspace settings">
+            <Link
+              href="/settings"
+              onClick={onNavigate}
+              aria-label="Workspace settings"
+              className="flex size-8 items-center justify-center rounded-control text-subtle-foreground hover:bg-surface/70 hover:text-foreground"
+            >
+              <Building2 className="size-4" aria-hidden />
+            </Link>
+          </Tooltip>
+        )}
+        <div className={cn("flex items-center", collapsed ? "flex-col gap-1" : "gap-0.5")}>
+          <Tooltip label="Settings">
+            <Link
+              href="/settings"
+              onClick={onNavigate}
+              aria-label="Settings"
+              className="flex size-8 items-center justify-center rounded-control text-subtle-foreground hover:bg-surface/70 hover:text-foreground"
+            >
+              <Settings className="size-4" aria-hidden />
+            </Link>
+          </Tooltip>
+          <Tooltip label={me?.display_name || me?.email || "User profile"}>
+            <Link
+              href="/settings"
+              onClick={onNavigate}
+              aria-label="User profile"
+              className="flex size-8 items-center justify-center rounded-full bg-accent-muted text-accent-muted-foreground"
+            >
+              <UserRound className="size-3.5" aria-hidden />
+            </Link>
+          </Tooltip>
+          {onToggle ? (
+            <button
+              type="button"
+              onClick={onToggle}
+              className={cn(
+                "flex h-8 items-center gap-2 rounded-control text-xs text-subtle-foreground transition-colors hover:bg-surface/70 hover:text-foreground",
+                collapsed ? "w-8 justify-center" : "ml-auto px-2",
+              )}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="size-4" aria-hidden />
+              ) : (
+                <>
+                  <PanelLeftClose className="size-4" aria-hidden />
+                  <span>Collapse</span>
+                </>
+              )}
+            </button>
+          ) : null}
         </div>
-      ) : null}
+      </div>
     </div>
   );
 }
@@ -260,37 +358,67 @@ export function MobileSidebar({
   open: boolean;
   onClose: () => void;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+
+  const close = useCallback(() => {
+    // Move focus out before the parent marks this subtree inert. Without this,
+    // a close-button/Escape close leaves focus inside a hidden container.
+    if (
+      restoreFocusRef.current &&
+      panelRef.current?.contains(document.activeElement)
+    ) {
+      restoreFocusRef.current.focus();
+    }
+    onClose();
+  }, [onClose]);
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") close();
     },
-    [onClose],
+    [close],
   );
 
   useEffect(() => {
     if (!open) return;
+    const panel = panelRef.current;
+    restoreFocusRef.current = document.activeElement as HTMLElement | null;
     document.addEventListener("keydown", handleKeyDown);
     document.body.style.overflow = "hidden";
+    const timer = window.setTimeout(() => {
+      panel?.querySelector<HTMLElement>("button, a[href], input, select")?.focus();
+    }, 0);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "";
+      window.clearTimeout(timer);
+      // The explicit close path normally restores focus first. This covers a
+      // parent-driven close or a route change while focus is still inside.
+      if (
+        restoreFocusRef.current &&
+        panel?.contains(document.activeElement)
+      ) {
+        restoreFocusRef.current.focus();
+      }
     };
   }, [open, handleKeyDown]);
 
   return (
     <div
       className={cn("fixed inset-0 z-50 lg:hidden", !open && "pointer-events-none")}
-      aria-hidden={!open}
+      inert={!open}
     >
       <div
         className={cn(
           "absolute inset-0 bg-foreground/25 transition-opacity duration-[var(--duration-standard)]",
           open ? "opacity-100" : "opacity-0",
         )}
-        onClick={onClose}
+        onClick={close}
         aria-hidden
       />
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Navigation"
@@ -303,13 +431,13 @@ export function MobileSidebar({
           <Button
             variant="ghost"
             size="icon"
-            onClick={onClose}
+            onClick={close}
             aria-label="Close navigation"
           >
             <X aria-hidden />
           </Button>
         </div>
-        <SidebarContent onNavigate={onClose} />
+        <SidebarContent onNavigate={close} />
       </div>
     </div>
   );

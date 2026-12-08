@@ -130,7 +130,7 @@ export function EvidencePanel({
           <dt className="flex items-center gap-2 text-muted-foreground">
             <Database className="size-3.5" aria-hidden /> Dataset
           </dt>
-          <dd className="font-medium">{datasetName ?? "—"}</dd>
+          <dd className="font-medium">{datasetName?.trim() || "—"}</dd>
         </div>
         <div className="flex items-center justify-between gap-4">
           <dt className="flex items-center gap-2 text-muted-foreground">

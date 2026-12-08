@@ -51,6 +51,10 @@ class Dashboard(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Dashboard-wide filters are validated against the dataset profile before
+    # they are saved, then applied when widgets are refreshed. They are a
+    # specification, never SQL text.
+    filters: Mapped[list[dict] | None] = mapped_column(JSONB, nullable=True, default=list)
 
     dataset: Mapped["Dataset"] = relationship("Dataset")  # noqa: F821
     items: Mapped[list["DashboardItem"]] = relationship(

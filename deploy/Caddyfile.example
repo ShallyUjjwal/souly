@@ -1,0 +1,58 @@
+# Souly AI - Caddy reverse proxy example
+#
+# Install this as /etc/caddy/Caddyfile after replacing souly.example.com with
+# the real domain. Caddy obtains and renews the TLS certificate.
+# The backend and database are never exposed by this proxy; only the Next.js
+# frontend (bound to 127.0.0.1:3000 by docker-compose.yml) is reachable.
+#
+# X-Forwarded-For is OVERWRITTEN with the address Caddy observed. Never let a
+# client-supplied chain reach the app: the backend trusts the rightmost hop for
+# rate-limit identity (set TRUST_PROXY_HEADERS=true on the backend).
+
+# Bounded timeouts at the public edge. read_header stops a slow-header
+# client; read_body stops a slow upload from holding a connection open.
+# There is deliberately no overall write timeout: a long AI analysis is a
+# legitimate slow response and is bounded further in (see reverse_proxy
+# below and docs/deployment/DEPLOYMENT.md). Caddy only accepts these in the global
+# options block (a site-level `timeouts` block fails `caddy validate`).
+{
+    servers {
+        timeouts {
+            read_header 20s
+            read_body 5m
+            idle 5m
+        }
+    }
+}
+
+souly.example.com {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Real-IP {remote_host}
+
+        # dial_timeout bounds an unreachable app; response_header_timeout bounds
+        # a hung one. The Next.js BFF returns no headers until the backend has
+        # answered, so this must exceed the BFF's SOULY_BACKEND_TIMEOUT_MS
+        # (default 660s, above the backend's 600s investigation cap).
+        transport http {
+            dial_timeout 5s
+            response_header_timeout 660s
+            keepalive 30s
+        }
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        # Next.js needs inline bootstrap scripts/styles; the policy still pins
+        # every other fetch to this origin and blocks framing and plugins.
+        Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self' blob:"
+        -Server
+        -X-Powered-By
+    }
+}

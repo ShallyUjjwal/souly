@@ -27,14 +27,11 @@ export interface Dataset {
   name: string;
   original_filename: string;
   source_type: string;
+  /** Worksheet this dataset came from; null for CSV/JSON and first-sheet uploads. */
+  sheet_name?: string | null;
   row_count: number;
   column_count: number;
   status: DatasetStatus;
-  executive_summary: string | null;
-  conclusion: string | null;
-  kpi_source_analysis_ids: string[];
-  kpi_verified_value_count: number;
-  report_check: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
@@ -53,11 +50,46 @@ export interface DatasetUploadResponse {
   name: string;
   original_filename: string;
   source_type: string;
+  sheet_name?: string | null;
   row_count: number;
   column_count: number;
   status: DatasetStatus;
   table_name: string;
   columns: DatasetColumn[];
+}
+
+/** POST /datasets/inspect — read-only worksheet metadata. */
+export interface WorkbookSheet {
+  name: string;
+  row_count: number;
+  column_count: number;
+  columns: string[];
+}
+
+export interface WorkbookInspectResponse {
+  filename: string;
+  source_type: string;
+  sheets: WorkbookSheet[];
+  sheet_count: number;
+  max_sheets: number;
+}
+
+/** A worksheet that produced no dataset; the other sheets are unaffected. */
+export interface WorkbookSheetError {
+  sheet_name: string;
+  code: string;
+  message: string;
+  /** Present when a failed dataset row was created for this sheet. */
+  dataset_id: string | null;
+}
+
+export interface WorkbookUploadResponse {
+  filename: string;
+  source_type: string;
+  datasets: DatasetUploadResponse[];
+  errors: WorkbookSheetError[];
+  imported_count: number;
+  failed_count: number;
 }
 
 export interface PaginationMetadata {
@@ -73,6 +105,113 @@ export interface DatasetPreviewResponse {
   columns: string[];
   rows: (string | number | boolean | null)[][];
   pagination: PaginationMetadata;
+}
+
+// ---------------------------------------------------------------- schema ----
+// The three representations are deliberately separate: detected_type is the
+// deterministic profile, ai_type is advisory only, and final_type is what the
+// user approved (and what every downstream query uses).
+
+export type SchemaType =
+  | "string"
+  | "text"
+  | "integer"
+  | "bigint"
+  | "float"
+  | "decimal"
+  | "boolean"
+  | "date"
+  | "timestamp";
+
+export type InvalidValueStrategy = "reject" | "null";
+export type SchemaStatus = "processing" | "detected" | "reviewed" | "failed";
+
+export interface TypeCandidate {
+  type: string;
+  confidence: number;
+  valid_count: number;
+  invalid_count: number;
+  reason: string | null;
+}
+
+export interface SchemaColumnState {
+  id: string;
+  name: string;
+  original_name: string;
+  detected_type: string;
+  ai_type: string | null;
+  final_type: string;
+  nullable: boolean;
+  is_primary_key: boolean;
+  is_unique: boolean;
+  excluded: boolean;
+  confidence: number | null;
+  role: string | null;
+  null_count: number;
+  null_percentage: number;
+  distinct_count: number;
+  unique_percentage: number;
+  sample_values: (string | number | boolean | null)[];
+  min_value: string | number | null;
+  max_value: string | number | null;
+  date_patterns: string[];
+  primary_key_candidate: boolean;
+  invalid_count: number;
+  invalid_samples: (string | number | boolean | null)[];
+  candidates: TypeCandidate[];
+  issues: string[];
+}
+
+export interface DatasetSchemaResponse {
+  dataset_id: string;
+  name: string;
+  status: DatasetStatus;
+  schema_status: SchemaStatus;
+  schema_version: number;
+  processing_stage: string | null;
+  processing_progress: number;
+  processing_error: string | null;
+  raw_available: boolean;
+  columns: SchemaColumnState[];
+  detected_at: string | null;
+  ai_generated_at: string | null;
+}
+
+export interface SchemaColumnInput {
+  id: string;
+  name: string;
+  final_type: SchemaType;
+  nullable: boolean;
+  is_primary_key: boolean;
+  is_unique: boolean;
+  excluded: boolean;
+}
+
+export interface SchemaValidationColumn {
+  name: string;
+  final_type: string;
+  invalid_count: number;
+  invalid_samples: (string | number | boolean | null)[];
+  null_count: number;
+  nullable_conflict_count: number;
+  duplicate_count: number;
+  issues: string[];
+}
+
+export interface SchemaValidationResponse {
+  valid: boolean;
+  can_save: boolean;
+  strategy: InvalidValueStrategy;
+  columns: SchemaValidationColumn[];
+  errors: string[];
+  warnings: string[];
+}
+
+export interface SchemaAIResponse {
+  dataset_id: string;
+  columns: SchemaColumnState[];
+  ai_generated_at: string | null;
+  notice: string | null;
 }
 
 // --------------------------------------------------------------- profile ----
@@ -109,6 +248,9 @@ export interface DatasetQuality {
   high_null_columns: string[];
   high_cardinality_columns: string[];
   suspected_mixed_type_columns: string[];
+  /** Heuristic 0-100 score; absent on profiles created before it existed. */
+  quality_score?: number | null;
+  quality_band?: "good" | "fair" | "poor" | null;
 }
 
 export interface NumericStatistics {
@@ -170,6 +312,42 @@ export interface DatasetProfileData {
 export interface DatasetProfileResponse {
   dataset_id: string;
   profile: DatasetProfileData;
+}
+
+// ------------------------------------------------------------- anomalies ----
+
+export type AnomalyGranularity = "day" | "week" | "month";
+export type AnomalyMethod = "robust_zscore" | "iqr";
+
+export interface AnomalyDetectionInput {
+  metric: string;
+  time_column: string;
+  granularity?: AnomalyGranularity;
+  method?: AnomalyMethod;
+}
+
+export interface AnomalyPoint {
+  period: string;
+  observed_value: number;
+  baseline_value: number;
+  deviation: number;
+  deviation_percentage: number | null;
+  direction: "above" | "below";
+  score: number;
+  explanation: string;
+}
+
+export interface AnomalyDetectionResponse {
+  dataset_id: string;
+  metric: string;
+  time_column: string;
+  granularity: AnomalyGranularity;
+  method: AnomalyMethod;
+  points_analyzed: number;
+  baseline_value: number;
+  threshold: number;
+  anomalies: AnomalyPoint[];
+  limitations: string[];
 }
 
 // ------------------------------------------------------------- analyses ----
@@ -258,6 +436,7 @@ export function executedSql(sql: SqlInfo | null | undefined): string | null {
 export interface AnalysisEvidence {
   source: "dataset";
   dataset_id: string;
+  dataset_name?: string | null;
   analysis_id: string;
   validated_sql: boolean;
   executed: boolean;
@@ -414,6 +593,7 @@ export interface ConversationSummaryResponse {
 /** Compact analysis attached to a conversation turn. */
 export interface AnalysisBrief {
   analysis_id: string;
+  dataset_name?: string | null;
   status: AnalysisStatus;
   question: string;
   analysis_type: AnalysisType | null;
@@ -633,6 +813,107 @@ export interface CreateDashboardFromInvestigationResponse {
 // ------------------------------------------------------------ dashboards ----
 
 export type DashboardItemType = "kpi" | "chart" | "table" | "insight";
+export type DashboardWidgetType = "kpi" | "line" | "bar" | "pie" | "donut" | "area" | "table";
+export type DashboardAggregation = "sum" | "avg" | "count" | "count_distinct" | "min" | "max";
+export type DashboardTimeGranularity = "day" | "week" | "month" | "quarter" | "year";
+export type DashboardFilterOperator =
+  | "eq"
+  | "neq"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "in"
+  | "between"
+  | "is_null"
+  | "not_null";
+
+export interface DashboardFilter {
+  column: string;
+  operator: DashboardFilterOperator;
+  value?: unknown;
+}
+
+export interface DashboardWidgetChartConfiguration {
+  sort?: "asc" | "desc";
+  limit?: number;
+  show_legend?: boolean;
+  stacked?: boolean;
+  orientation?: "vertical" | "horizontal";
+}
+
+/** The typed widget specification persisted in DashboardItem.configuration. */
+export interface DashboardWidgetSpec {
+  widget_id?: string | null;
+  widget_type: DashboardWidgetType;
+  title?: string | null;
+  dataset_id?: string | null;
+  metric: string;
+  aggregation: DashboardAggregation;
+  dimension?: string | null;
+  time_column?: string | null;
+  time_granularity?: DashboardTimeGranularity;
+  filters?: DashboardFilter[];
+  chart_configuration?: DashboardWidgetChartConfiguration;
+  query_reference?: string | null;
+  validation_status?: "validated" | "unsupported";
+}
+
+export interface DashboardWidgetCreateInput {
+  widget: DashboardWidgetSpec;
+  position_x?: number;
+  position_y?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface DashboardWidgetUpdateInput {
+  widget?: DashboardWidgetSpec;
+  title?: string | null;
+  position_x?: number;
+  position_y?: number;
+  width?: number;
+  height?: number;
+}
+
+/** Transient Explore result: validated and executed, never persisted. */
+export interface DashboardWidgetPreview {
+  analysis: AnalysisBrief;
+}
+
+export interface DashboardEditOperation {
+  op:
+    | "add_widget"
+    | "update_widget"
+    | "remove_widget"
+    | "move_widget"
+    | "set_filters"
+    | "set_metadata";
+  widget?: Omit<DashboardWidgetSpec, "widget_id" | "dataset_id" | "query_reference"> | null;
+  widget_id?: string | null;
+  filters?: DashboardFilter[] | null;
+  name?: string | null;
+  description?: string | null;
+  position_x?: number | null;
+  position_y?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface DashboardEditProposal {
+  assistant_message: string;
+  operations: DashboardEditOperation[];
+  warnings: string[];
+}
+
+export interface DashboardTemplateSummary {
+  id: string;
+  name: string;
+  description: string;
+  widget_count: number;
+  supported_widget_count: number;
+  warnings: string[];
+}
 
 export interface DashboardSummary {
   id: string;
@@ -658,7 +939,7 @@ export interface DashboardItemResponse {
   position_y: number;
   width: number;
   height: number;
-  configuration: Record<string, boolean> | null;
+  configuration: { widget?: DashboardWidgetSpec; [key: string]: unknown } | null;
   created_at: string;
   updated_at: string;
 }
@@ -675,6 +956,8 @@ export interface DashboardDetail {
   name: string;
   description: string | null;
   items: DashboardItemDetail[];
+  filters: DashboardFilter[];
+  warnings: string[];
   created_at: string;
   updated_at: string;
 }
@@ -687,7 +970,7 @@ export interface DashboardItemCreateInput {
   position_y?: number;
   width?: number;
   height?: number;
-  configuration?: Record<string, boolean> | null;
+  configuration?: Record<string, unknown> | null;
 }
 
 export interface DashboardItemUpdateInput {
@@ -696,7 +979,7 @@ export interface DashboardItemUpdateInput {
   position_y?: number;
   width?: number;
   height?: number;
-  configuration?: Record<string, boolean> | null;
+  configuration?: Record<string, unknown> | null;
 }
 
 // ------------------------------------------------------------ data models ----
@@ -983,9 +1266,16 @@ export interface ReportDetail {
   data_model_id: string | null;
   dataset_name: string | null;
   source_updated_at: string | null;
+  /** Report-level framing the API derives from the report's text blocks. */
+  executive_summary?: string | null;
+  conclusion?: string | null;
+  kpi_source_analysis_ids?: string[];
+  kpi_verified_value_count?: number;
+  report_check?: Record<string, unknown> | null;
   sections: ReportSectionEntry[];
   blocks: ReportBlockRendered[];
   created_at: string;
+  /** Version token: send back as expected_updated_at to detect edit conflicts. */
   updated_at: string;
 }
 
@@ -1000,6 +1290,8 @@ export interface ReportUpdateInput {
   name?: string;
   description?: string | null;
   status?: ReportStatus;
+  /** The report's updated_at when the edit began; a mismatch is a 409 REPORT_EDIT_CONFLICT. */
+  expected_updated_at?: string | null;
 }
 
 export interface ReportSectionCreateInput {
@@ -1010,6 +1302,7 @@ export interface ReportSectionCreateInput {
 export interface ReportSectionUpdateInput {
   title?: string;
   description?: string | null;
+  expected_updated_at?: string | null;
 }
 
 export interface ReportBlockCreateInput {
@@ -1030,6 +1323,7 @@ export interface ReportBlockUpdateInput {
   width?: number;
   configuration?: Record<string, unknown> | null;
   section_id?: string | null;
+  expected_updated_at?: string | null;
 }
 
 export interface AddAnalysisInput {
@@ -1042,6 +1336,8 @@ export interface AddAnalysisInput {
 export interface AddAnalysisResponse {
   block: ReportBlockRendered;
   section_id: string | null;
+  /** True when the analysis was already in the report as that block type (nothing added). */
+  already_present?: boolean;
 }
 
 export interface RemoveAnalysisResponse {
@@ -1082,6 +1378,20 @@ export interface StructureProposal {
 export interface ProposeStructureResponse {
   proposal: StructureProposal;
   available_analysis_count: number;
+}
+
+/** POST /reports/{id}/apply-structure — all sections and blocks in one transaction. */
+export interface ApplyStructureInput {
+  sections: { title: string; description?: string | null; analysis_ids: string[] }[];
+  block_type?: ReportBlockType;
+}
+
+export interface ApplyStructureResponse {
+  report: ReportDetail;
+  created_sections: number;
+  added_analyses: number;
+  /** Analyses already in the report as that block type (not added twice). */
+  skipped_analysis_ids: string[];
 }
 
 // ------------------------------------------------- report distribution ----
@@ -1189,6 +1499,8 @@ export interface SharedBlock {
   title: string | null;
   description: string | null;
   content: Record<string, unknown> | null;
+  /** KPI blocks: the result column the report author chose to show. */
+  kpi_metric?: string | null;
   width: number;
   position: number;
   /** Positional index into `sections` (null = report start). */
@@ -1411,6 +1723,7 @@ export interface MeResponse {
   id?: string | null;
   email?: string | null;
   display_name?: string | null;
+  email_verified?: boolean | null;
   current_workspace_id?: string | null;
   role?: WorkspaceRole | null;
   workspaces: WorkspaceEntry[];
@@ -1429,4 +1742,247 @@ export interface WorkspaceMemberEntry {
 
 export interface WorkspaceMemberListResponse {
   members: WorkspaceMemberEntry[];
+}
+
+// ------------------------------------------------- semantic column detection
+// Mirrors backend/app/schemas/semantics.py. `detection` is rules (optionally
+// refined by AI with calibrated confidence); `override_*` is the user's
+// decision and is authoritative; `effective_*` resolves between them.
+
+export type SemanticType =
+  | "id"
+  | "name"
+  | "email"
+  | "phone"
+  | "address"
+  | "date"
+  | "datetime"
+  | "boolean"
+  | "category"
+  | "currency"
+  | "percentage"
+  | "numeric_measure"
+  | "text"
+  | "geographic"
+  | "url"
+  | "unknown";
+
+export type SemanticRole = "identifier" | "dimension" | "measure" | "time" | "attribute";
+
+export interface SemanticDetection {
+  semantic_type: SemanticType;
+  label: string;
+  confidence: number;
+  reason: string;
+  recommended_role: SemanticRole | null;
+  source: "rules" | "ai" | "rules+ai";
+  alternatives: { semantic_type: string; confidence: number; reason: string }[];
+}
+
+export interface SemanticColumnState {
+  id: string;
+  name: string;
+  storage_type: string;
+  detection: SemanticDetection;
+  ai: {
+    semantic_type: string;
+    confidence: number;
+    reason: string;
+    accepted: boolean;
+    rejected_reason: string | null;
+  } | null;
+  override_semantic_type: SemanticType | null;
+  override_role: SemanticRole | null;
+  effective_semantic_type: SemanticType;
+  effective_role: SemanticRole | null;
+  profile_role: string | null;
+  sensitive: boolean;
+  signals: Record<string, unknown>;
+  warnings: string[];
+}
+
+export interface DatasetSemanticsResponse {
+  dataset_id: string;
+  columns: SemanticColumnState[];
+  summary: {
+    column_count: number;
+    measures: string[];
+    dimensions: string[];
+    identifiers: string[];
+    time_columns: string[];
+    sensitive_columns: string[];
+    unknown_columns: string[];
+    average_confidence: number | null;
+    low_confidence_count: number;
+    overridden_count: number;
+  };
+  ai_status: "not_run" | "applied" | "unavailable" | "not_configured";
+  ai_generated_at: string | null;
+  notice: string | null;
+}
+
+export interface SemanticOverrideInput {
+  column_id: string;
+  semantic_type: SemanticType | null;
+  role: SemanticRole | null;
+}
+
+// ----------------------------------------------- schema-adaptive dashboard
+// Mirrors backend/app/schemas/overview.py. Every number is computed from
+// read-only, validated queries; nothing here comes from a language model.
+
+export interface OverviewKPIs {
+  rows: number;
+  columns: number;
+  quality_score: number | null;
+  quality_band: string | null;
+  missing_pct: number;
+  duplicate_pct: number;
+  detection_confidence: number | null;
+  dimensions: number;
+  measures: number;
+  time_columns: number;
+  sensitive_columns: number;
+  needs_review: number;
+}
+
+export interface MetricKPI {
+  column: string;
+  label: string;
+  aggregation: "sum" | "avg" | "count";
+  value: number | null;
+  semantic_type: string | null;
+}
+
+export interface OverviewQualityColumn {
+  name: string;
+  storage_type: string;
+  semantic_label: string | null;
+  completeness_pct: number;
+  null_count: number;
+  invalid_count: number;
+  unique_pct: number;
+  outlier_count: number | null;
+}
+
+export interface OverviewSlicer {
+  column: string;
+  label: string;
+  kind: "category" | "date_range" | "numeric_range";
+  options: { value: string; count: number }[];
+  options_truncated: boolean;
+  min: string | number | null;
+  max: string | number | null;
+}
+
+export interface ChartRecommendation {
+  id: string;
+  title: string;
+  kind: "trend" | "breakdown" | "share" | "comparison" | "distribution" | "geographic";
+  rationale: string;
+  widget: DashboardWidgetSpec;
+  cross_filter_column: string | null;
+  drill_column: string | null;
+}
+
+export interface EvidenceInsight {
+  id: string;
+  kind: "trend" | "driver" | "concentration" | "correlation" | "quality";
+  statement: string;
+  confidence: number;
+  caveats: string[];
+  generated_by: "deterministic";
+  evidence: {
+    metric: string | null;
+    aggregation: string | null;
+    period: string | null;
+    filter_context: string[];
+    source_columns: string[];
+    calculation: string;
+    values: Record<string, unknown>;
+    sql: string | null;
+  };
+}
+
+export interface DatasetOverviewResponse {
+  dataset_id: string;
+  dataset_name: string;
+  kpis: OverviewKPIs;
+  metric_kpis: MetricKPI[];
+  quality: {
+    columns: OverviewQualityColumn[];
+    type_distribution: Record<string, number>;
+    duplicate_rows: number;
+    duplicate_pct: number;
+    flags: Record<string, string[]>;
+    score_formula: string;
+  };
+  slicers: OverviewSlicer[];
+  recommendations: ChartRecommendation[];
+  insights: EvidenceInsight[];
+  filters: DashboardFilter[];
+  notes: string[];
+  cached: boolean;
+}
+
+// ---------------------------------------------------------- human evaluations
+
+export type HumanCorrectness =
+  | "correct"
+  | "partially_correct"
+  | "incorrect"
+  | "cannot_determine";
+
+export interface HumanEvaluationReviewer {
+  user_id: string;
+  display_name: string | null;
+  role: string | null;
+}
+
+export interface HumanEvaluation {
+  id: string;
+  analysis_id: string;
+  correctness: HumanCorrectness;
+  quality_rating: number;
+  feedback: string | null;
+  rubric_version: string;
+  reviewer: HumanEvaluationReviewer;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HumanEvaluationList {
+  evaluations: HumanEvaluation[];
+}
+
+export interface HumanEvaluationSummary {
+  total: number;
+  correctness: Record<HumanCorrectness, number>;
+  mean_quality_rating: number | null;
+  reviewers: number;
+  reviewed_analyses: number;
+  completed_analyses: number;
+  coverage: number;
+  pending_for_reviewer: number;
+}
+
+export interface PendingReview {
+  analysis_id: string;
+  dataset_id: string;
+  dataset_name: string;
+  question: string;
+  analysis_type: string | null;
+  created_at: string;
+}
+
+export interface PendingReviewList {
+  analyses: PendingReview[];
+}
+
+export interface HumanEvaluationInput {
+  correctness: HumanCorrectness;
+  quality_rating: number;
+  feedback?: string | null;
+  rubric_version?: string;
+  submission_token: string;
 }

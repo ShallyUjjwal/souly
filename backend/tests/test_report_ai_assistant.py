@@ -356,6 +356,103 @@ def test_check_action_works_without_ai(api, report_with_analysis, db_session):
         app.dependency_overrides[get_optional_ai_provider] = lambda: _AI_HOLDER["ai"]
 
 
+def _deterministic_check(api, report_id):
+    previous = _AI_HOLDER["ai"]
+    _AI_HOLDER["ai"] = None
+    try:
+        res = api.post(f"/reports/{report_id}/ai/check")
+    finally:
+        _AI_HOLDER["ai"] = previous
+    assert res.status_code == 200, res.text
+    return res.json()["result"]
+
+
+def _new_report(api, dataset, name):
+    res = api.post("/reports", json={"name": name, "dataset_id": str(dataset.id)})
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _evidence_check(result):
+    return next(c for c in result["checks"] if c["category"] == "evidence")
+
+
+def test_check_title_only_report_does_not_flag_missing_analysis(api, dataset):
+    report = _new_report(api, dataset, "Title only")
+    res = api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "title", "title": "Overview", "content": {"text": "Overview"}},
+    )
+    assert res.status_code == 201, res.text
+
+    result = _deterministic_check(api, report["id"])
+    evidence = _evidence_check(result)
+    assert evidence["status"] == "attention"
+    assert "no analytical blocks" in evidence["detail"].lower()
+    assert not any(issue["title"] == "Blocks without analyses" for issue in result["issues"])
+
+
+def test_check_divider_only_report_does_not_flag_missing_analysis(api, dataset):
+    report = _new_report(api, dataset, "Divider only")
+    res = api.post(
+        f"/reports/{report['id']}/blocks",
+        json={"block_type": "divider", "title": "Section break"},
+    )
+    assert res.status_code == 201, res.text
+
+    result = _deterministic_check(api, report["id"])
+    evidence = _evidence_check(result)
+    assert evidence["status"] == "attention"
+    assert "no analytical blocks" in evidence["detail"].lower()
+    assert not any(issue["title"] == "Blocks without analyses" for issue in result["issues"])
+
+
+def test_check_empty_report_evidence_is_not_complete(api, dataset):
+    report = _new_report(api, dataset, "Empty report")
+
+    result = _deterministic_check(api, report["id"])
+    evidence = _evidence_check(result)
+    assert evidence["status"] == "attention"
+    assert "no analytical blocks" in evidence["detail"].lower()
+    assert any(issue["title"] == "No analytical content" for issue in result["issues"])
+
+
+def test_check_genuine_missing_analysis_reference_is_flagged(api, db_session, dataset):
+    from app.models import ReportBlock
+
+    report = _new_report(api, dataset, "Missing reference")
+    db_session.add(
+        ReportBlock(
+            report_id=uuid.UUID(report["id"]),
+            block_type="chart",
+            title="Orphan chart",
+            position=0,
+        )
+    )
+    db_session.commit()
+
+    result = _deterministic_check(api, report["id"])
+    evidence = _evidence_check(result)
+    assert evidence["status"] == "attention"
+    assert evidence["detail"] == "1 block(s) have no supporting analysis."
+    assert any(issue["title"] == "Blocks without analyses" for issue in result["issues"])
+
+
+def test_check_deleted_analysis_reference_is_flagged(api, db_session, report_with_analysis):
+    from app.models import Analysis
+
+    report = report_with_analysis
+    detail = api.get(f"/reports/{report['id']}").json()
+    chart = next(b for b in detail["blocks"] if b["block_type"] == "chart")
+    db_session.execute(Analysis.__table__.delete().where(Analysis.id == uuid.UUID(chart["analysis_id"])))
+    db_session.commit()
+
+    result = _deterministic_check(api, report["id"])
+    evidence = _evidence_check(result)
+    assert evidence["status"] == "attention"
+    assert any(issue["title"] == "Blocks without analyses" for issue in result["issues"])
+
+
 # ------------------------------------------------------- apply/dismiss lifecycle
 
 

@@ -209,6 +209,49 @@ describe("BoardItem", () => {
     expect(screen.getByText(/observed association, not a proven cause/i)).toBeInTheDocument();
   });
 
+  it("uses the persisted widget type for the chart renderer", () => {
+    render(
+      <BoardItem
+        item={boardItem({
+          item_type: "chart",
+          configuration: {
+            widget: {
+              widget_type: "pie",
+              metric: "revenue",
+              aggregation: "sum",
+              dimension: "region",
+            },
+          },
+          analysis: {
+            analysis_id: "an-pie",
+            status: "completed",
+            question: "Revenue by region",
+            analysis_type: "aggregation",
+            sql: null,
+            result: {
+              columns: [
+                { name: "region", type: "string" },
+                { name: "revenue", type: "numeric" },
+              ],
+              rows: [
+                { region: "North", revenue: "250" },
+                { region: "South", revenue: "320" },
+              ],
+              row_count: 2,
+              truncated: false,
+            },
+            visualization: null,
+            insights: null,
+            summary: null,
+          },
+        })}
+        editMode={false}
+      />,
+    );
+    expect(screen.getByTestId("responsive-container")).toBeInTheDocument();
+    expect(screen.getByText("sum of revenue")).toBeInTheDocument();
+  });
+
   it("shows edit controls only in edit mode", () => {
     const { rerender } = render(
       <BoardItem item={boardItem({})} editMode />,
@@ -225,6 +268,25 @@ describe("DashboardEmptyState", () => {
     expect(screen.getByText("This board is empty")).toBeInTheDocument();
     expect(screen.getByText(/Add verified analyses/i)).toBeInTheDocument();
     expect(screen.queryByTestId("responsive-container")).not.toBeInTheDocument();
+  });
+
+  it("exposes the three creation modes", () => {
+    const generate = vi.fn();
+    const addWidget = vi.fn();
+    const template = vi.fn();
+    render(
+      <DashboardEmptyState
+        onGenerate={generate}
+        onAddWidget={addWidget}
+        onTemplate={template}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Generate with AI/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Add widget/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Use a template/i }));
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(addWidget).toHaveBeenCalledTimes(1);
+    expect(template).toHaveBeenCalledTimes(1);
   });
 });
 

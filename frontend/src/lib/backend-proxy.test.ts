@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  guestCookieFrom,
   proxyBackendRequest,
   sanitizeProxyPath,
   type BackendProxyConfig,
@@ -148,6 +149,31 @@ describe("backend proxy forwarding", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts a same-origin mutation when the runtime canonicalizes the URL host", async () => {
+    fetchMock.mockResolvedValue(upstream({ anomalies: [] }));
+    // Next.js may hand the route handler a localhost URL for a request the
+    // browser made to 127.0.0.1; the Host header is the browser's real origin.
+    const request = new Request("http://localhost:3000/api/backend/datasets/ds-1/anomalies", {
+      method: "POST",
+      headers: {
+        origin: "http://127.0.0.1:3000",
+        host: "127.0.0.1:3000",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+
+    const response = await proxyBackendRequest(
+      request,
+      ["datasets", "ds-1", "anomalies"],
+      config(),
+      fetchMock,
+    );
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects bodies over the proxy limit", async () => {
     const request = new Request("http://localhost:3000/api/backend/datasets", {
       method: "POST",
@@ -162,6 +188,36 @@ describe("backend proxy forwarding", () => {
       error: { code: "REQUEST_TOO_LARGE" },
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("bounds every upstream call with a timeout signal", async () => {
+    fetchMock.mockResolvedValue(upstream({ datasets: [] }));
+
+    await proxyBackendRequest(
+      new Request("http://localhost:3000/api/backend/datasets"),
+      ["datasets"],
+      config({ requestTimeoutMs: 1234 }),
+      fetchMock,
+    );
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("maps an upstream timeout to a bounded 504", async () => {
+    fetchMock.mockRejectedValue(
+      Object.assign(new Error("The operation was aborted"), { name: "TimeoutError" }),
+    );
+
+    const response = await proxyBackendRequest(
+      new Request("http://localhost:3000/api/backend/datasets"),
+      ["datasets"],
+      config(),
+      fetchMock,
+    );
+
+    expect(response.status).toBe(504);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "BACKEND_TIMEOUT" } });
   });
 
   it("maps an unreachable backend to a safe 502", async () => {
@@ -179,7 +235,6 @@ describe("backend proxy forwarding", () => {
     expect(text).not.toContain("ECONNREFUSED");
     expect(JSON.parse(text).error.code).toBe("BACKEND_UNREACHABLE");
   });
-
   it("fails closed in production when the server key is missing", async () => {
     const response = await proxyBackendRequest(
       new Request("http://localhost:3000/api/backend/datasets"),
@@ -193,5 +248,61 @@ describe("backend proxy forwarding", () => {
       error: { code: "BACKEND_NOT_CONFIGURED" },
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fails closed in production when the backend URL is missing", async () => {
+    const response = await proxyBackendRequest(
+      new Request("http://localhost:3000/api/backend/datasets"),
+      ["datasets"],
+      config({ isProduction: true, backendUrl: "" }),
+      fetchMock,
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: "BACKEND_NOT_CONFIGURED" },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("backend proxy guest session", () => {
+  it("forwards only the guest cookie, never the sign-in cookies", async () => {
+    fetchMock.mockResolvedValue(upstream({ datasets: [] }));
+    const cookieHeader = "sb-access-token=secret; souly_guest=guest-token; sb-refresh-token=secret";
+
+    await proxyBackendRequest(
+      new Request("http://localhost:3000/api/backend/datasets", { headers: { cookie: cookieHeader } }),
+      ["datasets"],
+      config({ guestCookie: guestCookieFrom(cookieHeader) }),
+      fetchMock,
+    );
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers.get("cookie")).toBe("souly_guest=guest-token");
+  });
+
+  it("returns the guest cookie to the browser and nothing else", async () => {
+    fetchMock.mockResolvedValue(
+      upstream({ id: "guest-session" }, 201, {
+        "set-cookie": "souly_guest=new-token; HttpOnly; Path=/",
+      }),
+    );
+
+    const response = await proxyBackendRequest(
+      new Request("http://localhost:3000/api/backend/guest/session", {
+        method: "POST",
+        headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+        body: "{}",
+      }),
+      ["guest", "session"],
+      config(),
+      fetchMock,
+    );
+
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toHaveLength(1);
+    expect(cookies[0]).toContain("souly_guest=new-token");
+    expect(cookies[0]).toContain("HttpOnly");
   });
 });

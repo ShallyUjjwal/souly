@@ -1,0 +1,13 @@
+ticket_id,customer,priority,status,response_hours,resolution_hours,opened_date
+T-1001,Acme,high,closed,2.5,10.0,2025-01-03
+T-1002,Beta,low,open,48.0,,2025-01-04
+T-1003,Gamma,medium,closed,6.0,20.5,2025-01-05
+T-1004,Acme,high,open,1.5,,2025-01-06
+T-1005,Delta,urgent,closed,0.5,4.0,2025-01-07
+T-1006,Beta,low,closed,72.0,90.0,2025-01-08
+T-1007,Epsilon,medium,open,12.0,,2025-01-09
+T-1008,Zeta,high,closed,3.0,12.0,2025-01-10
+T-1009,Gamma,low,open,24.0,,2025-01-11
+T-1010,Acme,urgent,closed,1.0,8.0,2025-01-12
+T-1011,Eta,medium,closed,,15.0,2025-01-13
+T-1012,Theta,high,,30.0,40.0,2025-01-14

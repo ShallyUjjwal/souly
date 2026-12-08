@@ -6,18 +6,29 @@
  * route handler) forwards the request and adds the key server-side.
  *
  * User identity is supplied by the Next.js session layer: the route handler
- * passes the verified Supabase access token and the selected workspace id.
- * The browser cannot choose either credential — any Authorization header it
- * sends is dropped here.
+ * reads the Souly-issued access token from its HttpOnly cookie and passes it
+ * with the selected workspace id. The browser cannot choose either credential:
+ * any Authorization header it sends is dropped here, and no third-party
+ * identity token is ever forwarded.
  */
+
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "@/lib/auth-session";
 
 export interface BackendProxyConfig {
   backendUrl: string;
   apiKey: string;
   maxBodyBytes: number;
   isProduction: boolean;
+  /** Bounded upstream wait; a hung backend becomes a 504, never a hung socket. */
+  requestTimeoutMs?: number;
   accessToken?: string;
   workspaceId?: string;
+  /** Guest cookie to forward. The browser's other cookies never leave this host. */
+  guestCookie?: string;
+  /** A Souly session existed but could not be read or renewed. */
+  authError?: boolean;
+  /** Browser address for backend auth rate limiting (trusted only behind the BFF). */
+  clientIp?: string;
 }
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
@@ -29,6 +40,18 @@ const FORWARDED_RESPONSE_HEADERS = [
   "etag",
   "last-modified",
 ];
+
+export const GUEST_COOKIE = "souly_guest";
+
+/** Extracts only the guest cookie; Souly session cookies stay on this host. */
+export function guestCookieFrom(header: string | null): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${GUEST_COOKIE}=`)) return trimmed;
+  }
+  return undefined;
+}
 
 function errorResponse(status: number, code: string, message: string): Response {
   return new Response(JSON.stringify({ error: { code, message } }), {
@@ -81,6 +104,16 @@ export async function proxyBackendRequest(
     );
   }
 
+  // Never silently fall back to a loopback backend in production. A missing
+  // URL is a deployment configuration error and must be visible as such.
+  if (!config.backendUrl.trim()) {
+    return errorResponse(
+      503,
+      "BACKEND_NOT_CONFIGURED",
+      "The backend URL is not configured on this server.",
+    );
+  }
+
   const safePath = sanitizeProxyPath(path);
   if (!safePath) {
     return errorResponse(400, "INVALID_PROXY_PATH", "The requested API path is not valid.");
@@ -89,8 +122,24 @@ export async function proxyBackendRequest(
   const requestUrl = new URL(request.url);
   if (method !== "GET" && method !== "HEAD") {
     const origin = request.headers.get("origin");
-    if (origin && origin !== requestUrl.origin) {
-      return errorResponse(403, "CROSS_ORIGIN_REQUEST", "Cross-origin mutations are not allowed.");
+    // Compare against the Host the browser actually used, not request.url:
+    // Next.js can canonicalize its internal request URL (for example
+    // 127.0.0.1 -> localhost), which would otherwise reject a genuine
+    // same-origin mutation from a non-canonical host such as a LAN address.
+    const requestHost =
+      request.headers.get("x-forwarded-host") ??
+      request.headers.get("host") ??
+      requestUrl.host;
+    if (origin) {
+      let originHost: string;
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        return errorResponse(403, "CROSS_ORIGIN_REQUEST", "Cross-origin mutations are not allowed.");
+      }
+      if (originHost !== requestHost) {
+        return errorResponse(403, "CROSS_ORIGIN_REQUEST", "Cross-origin mutations are not allowed.");
+      }
     }
   }
 
@@ -108,6 +157,11 @@ export async function proxyBackendRequest(
   if (config.apiKey) headers.set("x-api-key", config.apiKey);
   if (config.accessToken) headers.set("authorization", `Bearer ${config.accessToken}`);
   if (config.workspaceId) headers.set("x-workspace-id", config.workspaceId);
+  if (config.guestCookie) headers.set("cookie", config.guestCookie);
+  if (config.clientIp) headers.set("x-forwarded-for", config.clientIp);
+  // A session that existed but could not be read must fail closed on the
+  // backend: it may never be silently downgraded to a guest session.
+  if (config.authError) headers.set("x-souly-auth-error", "1");
 
   let body: ArrayBuffer | undefined;
   if (method !== "GET" && method !== "HEAD") {
@@ -129,8 +183,19 @@ export async function proxyBackendRequest(
       body,
       cache: "no-store",
       redirect: "manual",
+      signal: AbortSignal.timeout(config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
     });
-  } catch {
+  } catch (error) {
+    // A timeout is distinct from an unreachable backend: both are bounded
+    // failures, but only one means the request may succeed if retried.
+    const name = (error as { name?: unknown } | null)?.name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      return errorResponse(
+        504,
+        "BACKEND_TIMEOUT",
+        "The Souly backend took too long to respond.",
+      );
+    }
     return errorResponse(502, "BACKEND_UNREACHABLE", "The Souly backend is unreachable.");
   }
 
@@ -138,6 +203,14 @@ export async function proxyBackendRequest(
   for (const name of FORWARDED_RESPONSE_HEADERS) {
     const value = response.headers.get(name);
     if (value) responseHeaders.set(name, value);
+  }
+  // Guest session cookie: HttpOnly, SameSite=Lax, no Max-Age/Expires. Passing
+  // it through the same-origin proxy is what makes the browser store it for
+  // the frontend origin without JavaScript ever seeing the token.
+  const setCookies =
+    (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
+  for (const cookie of setCookies) {
+    if (cookie.startsWith(`${GUEST_COOKIE}=`)) responseHeaders.append("set-cookie", cookie);
   }
   responseHeaders.set("cache-control", "no-store");
   responseHeaders.set("x-content-type-options", "nosniff");

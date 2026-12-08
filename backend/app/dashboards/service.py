@@ -17,9 +17,11 @@ from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.dashboards.query_builder import validate_filters
 from app.dashboards.schemas import (
     DashboardCreate,
     DashboardDetail,
+    DashboardFilter,
     DashboardItemCreate,
     DashboardItemDetail,
     DashboardItemResponse,
@@ -27,7 +29,8 @@ from app.dashboards.schemas import (
     DashboardSummary,
     DashboardUpdate,
 )
-from app.models import Analysis, Dashboard, DashboardItem, Dataset
+from app.models import Analysis, Dashboard, DashboardItem, Dataset, DatasetProfile
+from app.schemas.profile import DatasetProfileData
 from app.utils.errors import NotFoundError, ValidationFailedError
 
 logger = logging.getLogger(__name__)
@@ -79,6 +82,17 @@ class DashboardService:
                 message=f"Item height must be between {settings.min_dashboard_item_height} and {settings.max_dashboard_item_height}.",
             )
 
+    def _validate_dashboard_filters(self, dataset: Dataset, filters: list[DashboardFilter]) -> None:
+        if not filters:
+            return
+        record = self.db.query(DatasetProfile).filter_by(dataset_id=dataset.id).one_or_none()
+        if record is None:
+            raise ValidationFailedError(
+                code="PROFILE_NOT_FOUND",
+                message="This dataset has no profile yet, so filters cannot be validated.",
+            )
+        validate_filters(DatasetProfileData.model_validate(record.profile_data), filters)
+
     def _validate_configuration(self, configuration: dict | None) -> None:
         """Presentation hints only. Reject anything that could smuggle content
         or semantics into the board (the Analysis stays authoritative)."""
@@ -112,8 +126,12 @@ class DashboardService:
             raise NotFoundError(
                 code="DATASET_NOT_FOUND", message="The requested dataset does not exist."
             )
+        self._validate_dashboard_filters(dataset, payload.filters)
         dashboard = Dashboard(
-            dataset_id=dataset.id, name=payload.name.strip(), description=payload.description
+            dataset_id=dataset.id,
+            name=payload.name.strip(),
+            description=payload.description,
+            filters=[item.model_dump(mode="json") for item in payload.filters],
         )
         self.db.add(dashboard)
         self.db.commit()
@@ -151,6 +169,7 @@ class DashboardService:
             name=dashboard.name,
             description=dashboard.description,
             items=items,
+            filters=[DashboardFilter.model_validate(f) for f in (dashboard.filters or [])],
             created_at=dashboard.created_at,
             updated_at=dashboard.updated_at,
         )
@@ -163,6 +182,13 @@ class DashboardService:
             dashboard.name = payload.name.strip()
         if "description" in payload.model_fields_set:
             dashboard.description = payload.description
+        if "filters" in payload.model_fields_set:
+            filters = payload.filters or []
+            dataset = self.db.get(Dataset, dashboard.dataset_id)
+            if dataset is None:
+                raise NotFoundError(code="DATASET_NOT_FOUND", message="This dashboard's dataset no longer exists.")
+            self._validate_dashboard_filters(dataset, filters)
+            dashboard.filters = [item.model_dump(mode="json") for item in filters]
         self.db.commit()
         self.db.refresh(dashboard)
         return dashboard
@@ -174,6 +200,32 @@ class DashboardService:
         dashboard = self._get_dashboard(dashboard_id)
         self.db.delete(dashboard)
         self.db.commit()
+
+    def refresh_dashboard(self, dashboard_id: uuid.UUID) -> DashboardDetail:
+        """Re-execute spec-backed widgets with the board's current filters.
+
+        Legacy analysis-backed cards are left untouched: they have no query
+        specification to rebuild and are still valid persisted analyses.
+        """
+        dashboard = self._get_dashboard(dashboard_id)
+        items = (
+            self.db.query(DashboardItem)
+            .filter_by(dashboard_id=dashboard.id)
+            .order_by(DashboardItem.position_y, DashboardItem.position_x)
+            .all()
+        )
+        try:
+            from app.dashboards.widget_service import DashboardWidgetService
+
+            widget_service = DashboardWidgetService(self.db)
+            for item in items:
+                if (item.configuration or {}).get("widget"):
+                    widget_service.refresh_item(dashboard, item, commit=False)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return self.get_dashboard_detail(dashboard.id)
 
     # ------------------------------------------------------------------- items
 

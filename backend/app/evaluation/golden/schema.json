@@ -1,0 +1,499 @@
+{
+  "$defs": {
+    "CaseScript": {
+      "description": "Deterministic provider proposals for CI runs (no live model calls).",
+      "properties": {
+        "sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sql"
+        },
+        "clarification": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clarification"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanScript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "insight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InsightScript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "raise_error": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "rate_limited",
+                "invalid_response",
+                "truncated_response",
+                "provider_error"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Raise Error"
+        }
+      },
+      "title": "CaseScript",
+      "type": "object"
+    },
+    "DatasetReference": {
+      "properties": {
+        "ref": {
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "kind": {
+          "default": "single",
+          "enum": [
+            "single",
+            "multi"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "DatasetReference",
+      "type": "object"
+    },
+    "InsightScript": {
+      "description": "What the scripted insight-AI returns (used for grounding cases).",
+      "properties": {
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "insights": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Insights",
+          "type": "array"
+        },
+        "possible_drivers": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Possible Drivers",
+          "type": "array"
+        },
+        "limitations": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        }
+      },
+      "title": "InsightScript",
+      "type": "object"
+    },
+    "PlanScript": {
+      "description": "What the scripted planner-AI returns when deterministic planning can't.",
+      "properties": {
+        "analysis_type": {
+          "default": "exploratory",
+          "title": "Analysis Type",
+          "type": "string"
+        },
+        "metric_columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Metric Columns",
+          "type": "array"
+        },
+        "group_by_columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Group By Columns",
+          "type": "array"
+        },
+        "needs_clarification": {
+          "default": false,
+          "title": "Needs Clarification",
+          "type": "boolean"
+        },
+        "clarification_question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clarification Question"
+        },
+        "confidence": {
+          "default": 0.95,
+          "title": "Confidence",
+          "type": "number"
+        }
+      },
+      "title": "PlanScript",
+      "type": "object"
+    },
+    "ResultSpec": {
+      "description": "How to compare the executed result with the oracle.\n\n``shape`` selects the comparison strategy; ``tolerance`` is a *relative*\ntolerance (0 means exact Decimal comparison).",
+      "properties": {
+        "shape": {
+          "enum": [
+            "scalar",
+            "row",
+            "rows",
+            "empty"
+          ],
+          "title": "Shape",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "tolerance": {
+          "default": 0.0,
+          "title": "Tolerance",
+          "type": "number"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "value_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value Column"
+        },
+        "rows": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows"
+        },
+        "ordered_values": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ordered Values"
+        },
+        "row_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Row Count"
+        },
+        "columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "shape"
+      ],
+      "title": "ResultSpec",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "case_id": {
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_.-]*$",
+      "title": "Case Id",
+      "type": "string"
+    },
+    "domain": {
+      "enum": [
+        "sales",
+        "customers",
+        "orders",
+        "products",
+        "finance",
+        "operations",
+        "adversarial"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "difficulty": {
+      "enum": [
+        "easy",
+        "medium",
+        "hard",
+        "edge"
+      ],
+      "title": "Difficulty",
+      "type": "string"
+    },
+    "dataset_reference": {
+      "$ref": "#/$defs/DatasetReference"
+    },
+    "question": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    },
+    "expected_status": {
+      "enum": [
+        "completed",
+        "needs_clarification",
+        "validation_failed",
+        "generation_failed",
+        "execution_failed"
+      ],
+      "title": "Expected Status",
+      "type": "string"
+    },
+    "expected_sql": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Sql"
+    },
+    "sql_acceptance": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sql Acceptance"
+    },
+    "expected_result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResultSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reference_answer": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reference Answer"
+    },
+    "expected_visualization": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Visualization"
+    },
+    "expected_summary_contains": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Expected Summary Contains",
+      "type": "array"
+    },
+    "expected_insight_absent": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Expected Insight Absent",
+      "type": "array"
+    },
+    "expected_error_code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Error Code"
+    },
+    "evaluation_criteria": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Evaluation Criteria",
+      "type": "array"
+    },
+    "failure_category": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Failure Category"
+    },
+    "tags": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    },
+    "negative": {
+      "default": false,
+      "title": "Negative",
+      "type": "boolean"
+    },
+    "expect_detected_failure": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Expect Detected Failure",
+      "type": "array"
+    },
+    "script": {
+      "$ref": "#/$defs/CaseScript",
+      "default": {
+        "sql": null,
+        "clarification": null,
+        "plan": null,
+        "insight": null,
+        "raise_error": null
+      }
+    }
+  },
+  "required": [
+    "case_id",
+    "domain",
+    "difficulty",
+    "dataset_reference",
+    "question",
+    "expected_status",
+    "evaluation_criteria"
+  ],
+  "title": "GoldenCase",
+  "type": "object"
+}

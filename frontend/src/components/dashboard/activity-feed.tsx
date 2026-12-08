@@ -1,12 +1,12 @@
 import Link from "next/link";
-import { Database, FileText, MessageSquareText } from "lucide-react";
+import { Database, FileText, GitBranch, LayoutGrid, MessageSquareText } from "lucide-react";
 
 import { formatRelativeDate } from "@/lib/format";
 import { EmptyState } from "@/components/ui/feedback";
 
 export interface ActivityEvent {
   id: string;
-  type: "dataset" | "analysis" | "report";
+  type: "dataset" | "analysis" | "report" | "dashboard" | "pipeline";
   title: string;
   meta: string;
   date: string;
@@ -17,6 +17,8 @@ const ICONS = {
   dataset: Database,
   analysis: MessageSquareText,
   report: FileText,
+  dashboard: LayoutGrid,
+  pipeline: GitBranch,
 } as const;
 
 export function ActivityFeed({ events }: { events: ActivityEvent[] }) {
@@ -25,7 +27,7 @@ export function ActivityFeed({ events }: { events: ActivityEvent[] }) {
       <EmptyState
         compact
         title="No activity yet"
-        description="New datasets, analyses and reports will appear here as you work."
+        description="New datasets, analyses, dashboards and pipeline events will appear here as you work."
         className="m-4"
       />
     );

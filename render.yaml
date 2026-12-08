@@ -1,0 +1,102 @@
+# Souly - Render Blueprint, PLAN A: free staging / demo only.
+#
+# NOT for production: free web services sleep after ~15 minutes idle, have no
+# persistent disk (exports and temporary uploads disappear on restart/deploy),
+# and the free PostgreSQL instance expires after about 30 days with no backups.
+# See docs/RENDER_DEPLOYMENT.md.
+#
+# No secret values live here. Entries marked `sync: false` are prompted for in
+# the Render dashboard when the Blueprint is created.
+
+databases:
+  - name: souly-db
+    plan: free
+    region: singapore        # keep the database and both services in ONE region
+    databaseName: souly
+    user: souly
+
+envVarGroups:
+  # One generated value shared by both services (they must match).
+  - name: souly-shared
+    envVars:
+      - key: SOULY_API_KEY
+        generateValue: true
+
+services:
+  - type: web
+    name: souly-backend
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - fromGroup: souly-shared
+      - key: PORT
+        value: "8000"                 # the image entrypoint binds 8000
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: souly-db
+          property: connectionString   # internal URL
+      - key: AUTH_JWT_SECRET
+        generateValue: true
+      - key: AUTH_REQUIRED
+        value: "true"
+      - key: AUTH_REQUIRE_EMAIL_VERIFICATION
+        value: "false"                # no email provider yet
+      - key: GUEST_ACCESS_ENABLED
+        value: "false"
+      - key: CORS_ORIGINS
+        sync: false                   # https://<frontend>.onrender.com (no path)
+      - key: PUBLIC_BASE_URL
+        sync: false                   # same value as CORS_ORIGINS
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: AUTH_RATE_LIMIT_ENABLED
+        value: "true"
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "10"                   # small: free instance has 512 MB RAM
+      - key: MAX_REQUEST_BYTES
+        value: "12582912"
+      - key: MAX_CONCURRENT_UPLOADS
+        value: "1"
+      - key: AI_PROVIDER
+        value: openai_compatible
+      - key: AI_BASE_URL
+        sync: false
+      - key: AI_MODEL
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: LANGFUSE_BASE_URL
+        value: https://cloud.langfuse.com
+      - key: LANGFUSE_PUBLIC_KEY
+        sync: false
+      - key: LANGFUSE_SECRET_KEY
+        sync: false
+      - key: LANGFUSE_CAPTURE_CONTENT
+        value: "false"
+
+  - type: web
+    name: souly-frontend
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    healthCheckPath: /login
+    envVars:
+      - fromGroup: souly-shared
+      - key: HOSTNAME
+        value: 0.0.0.0
+      - key: SOULY_BACKEND_URL
+        sync: false                   # http://souly-backend:8000 (private network)
+      - key: SOULY_GUEST_ACCESS
+        value: "false"
+      - key: SOULY_MAX_REQUEST_BYTES
+        value: "12582912"

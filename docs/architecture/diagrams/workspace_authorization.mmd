@@ -1,0 +1,16 @@
+flowchart TD
+    R[Business API request] --> K{Server API key valid?}
+    K -- no --> E1[401 UNAUTHORIZED]
+    K -- yes --> A{AUTH_REQUIRED?}
+    A -- false / local only --> W[Use local workspace context]
+    A -- true --> T{Bearer token valid?}
+    T -- no --> E1
+    T -- yes --> U[Resolve application user]
+    U --> M{Workspace membership?}
+    M -- no --> E2[403 / 404 without confirming foreign ids]
+    M -- yes --> ROLE{Role permits action?}
+    ROLE -- no --> E2
+    ROLE -- yes --> RES{Resource belongs to workspace?}
+    RES -- no --> E2
+    RES -- yes --> OK[Execute service operation]
+    W --> RES

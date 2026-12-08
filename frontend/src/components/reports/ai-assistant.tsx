@@ -310,6 +310,16 @@ export function AIReportAssistant({
   }) {
     const r = entry.result;
     const decided = entry.status !== "suggested";
+    // The backend refuses these applies (AI_ACTION_UNSUPPORTED_CLAIMS); the
+    // panel says why up front instead of offering a button that will fail.
+    const isRewrite = Array.isArray(r.changes);
+    const blockedReason = isRewrite
+      ? r.changes!.some((c) => c.numbers_preserved === false)
+        ? "This rewrite changes numbers from the original text, so it can't be applied. Dismiss it or ask again."
+        : null
+      : r.claims?.some((c) => c.status === "unsupported")
+        ? "This suggestion contains statements Souly couldn't verify, so it can't be applied. Edit the report text yourself, or ask again."
+        : null;
     return (
       <section aria-label="AI suggestion" className="mt-5 rounded-xl border border-border bg-surface-muted/40 p-4">
         <div className="flex items-center justify-between">
@@ -327,7 +337,7 @@ export function AIReportAssistant({
         {r.claims?.some((c) => c.status === "unsupported") ? (
           <p role="alert" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
             Souly could not verify some statements against the report&apos;s data. Unsupported claims are flagged
-            below and should be removed or edited before applying.
+            below.
           </p>
         ) : null}
 
@@ -347,9 +357,12 @@ export function AIReportAssistant({
           </>
         ) : null}
 
+        {!decided && blockedReason ? (
+          <p className="mt-3 text-xs text-muted-foreground">{blockedReason}</p>
+        ) : null}
         {!decided ? (
           <div className="mt-3 flex gap-2">
-            <Button size="sm" onClick={() => onApply(entry)} disabled={busy !== null}>
+            <Button size="sm" onClick={() => onApply(entry)} disabled={busy !== null || blockedReason !== null}>
               {busy === `apply-${entry.id}` ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />}
               Apply
             </Button>

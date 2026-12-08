@@ -149,7 +149,7 @@ class RelationshipDetectionService:
         happened to visit first."""
         if src_ds.id == tgt_ds.id:
             return None
-        if not are_types_compatible(src_col.detected_type, tgt_col.detected_type):
+        if not are_types_compatible(src_col.effective_type, tgt_col.effective_type):
             return None
 
         name_sim = _name_similarity(src_col.column_name, tgt_col.column_name)
@@ -196,7 +196,7 @@ class RelationshipDetectionService:
             score += _W_NAME * name_sim
 
         # 2) type compatibility (already required to reach here)
-        reasons.append(f"Compatible data types ({source_col.detected_type})")
+        reasons.append(f"Compatible data types ({source_col.effective_type})")
         score += _W_TYPE
 
         # 3) parent uniqueness: the target side should look like a key.

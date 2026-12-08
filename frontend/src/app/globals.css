@@ -160,6 +160,44 @@
   }
 }
 
+/* Dashboard canvas: one column on phones, 8 on tablets, 12 on desktop.
+   Positions are CSS variables so the layout remains readable on small screens. */
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.dashboard-item {
+  min-width: 0;
+}
+
+@media (min-width: 768px) {
+  .dashboard-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-rows: 3.25rem;
+  }
+
+  .dashboard-item {
+    grid-column: calc(var(--grid-x) + 1) / span var(--grid-w);
+    grid-row: calc(var(--grid-y) + 1) / span var(--grid-h);
+  }
+}
+
+/* The AI panel joins the canvas on desktop and stacks below on narrow screens. */
+.dashboard-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+}
+
+@media (min-width: 1280px) {
+  .dashboard-studio[data-ai-open="true"] {
+    grid-template-columns: minmax(0, 1fr) 22rem;
+    align-items: start;
+  }
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);

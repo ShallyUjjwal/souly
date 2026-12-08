@@ -25,3 +25,23 @@ backend/storage/exports/*
 backend/storage/exports/**
 !backend/storage/exports/.gitkeep
 frontend/tsconfig.tsbuildinfo
+
+# GitHub readiness (repository organization)
+node_modules/
+.next/
+out/
+coverage/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.tsbuildinfo
+backend/storage/uploads/**
+!backend/storage/uploads/.gitkeep
+# Local database dumps and backups (never commit data)
+*.dump
+*.dump.age
+backups/
+# Stray shell-redirect artifact and local tool settings
+**/$null
+.claude/

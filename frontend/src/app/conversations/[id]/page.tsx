@@ -3,7 +3,8 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Loader2, Pencil, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Loader2, Pencil, Sparkles } from "lucide-react";
+import { SuggestedQuestions } from "@/components/analyst/suggested-questions";
 import { Input } from "@/components/ui/input";
 import { api, ApiError } from "@/lib/api";
 import type {
@@ -21,7 +22,13 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /** Assistant block: the verified analysis attached to a conversational turn. */
-function AssistantAnalysisBlock({ analysis }: { analysis: AnalysisBrief }) {
+function AssistantAnalysisBlock({
+  analysis,
+  onAsk,
+}: {
+  analysis: AnalysisBrief;
+  onAsk?: (question: string) => void;
+}) {
   const insights = flattenInsights(analysis.insights);
   const suggested = analysis.insights?.suggested_analyses ?? [];
   const result = analysis.result;
@@ -45,13 +52,21 @@ function AssistantAnalysisBlock({ analysis }: { analysis: AnalysisBrief }) {
       </ChartContainer>
       {insights.length > 0 ? <InsightList insights={insights.slice(0, 3)} /> : null}
       <div className="grid gap-4 lg:grid-cols-2">
-        <EvidencePanel analysis={analysis} />
+        <EvidencePanel
+          analysis={analysis}
+          datasetName={analysis.dataset_name ?? undefined}
+        />
         {suggested.length > 0 ? (
           <div>
             <h3 className="text-sm font-semibold tracking-tight">Continue exploring</h3>
             <p className="mt-1 text-xs text-subtle-foreground">
               Suggestions re-run as fresh analyses against the same dataset.
             </p>
+            <SuggestedQuestions
+              className="mt-3"
+              questions={suggested.map((s) => s.question)}
+              onSelect={onAsk}
+            />
           </div>
         ) : null}
       </div>
@@ -62,9 +77,11 @@ function AssistantAnalysisBlock({ analysis }: { analysis: AnalysisBrief }) {
 function MessageView({
   message,
   analysis,
+  onAsk,
 }: {
   message: MessageResponse;
   analysis: AnalysisBrief | null;
+  onAsk?: (question: string) => void;
 }) {
   if (message.role === "user") {
     return (
@@ -86,7 +103,17 @@ function MessageView({
         </div>
         <p className="mt-2 text-sm leading-6">{message.content}</p>
         {analysis && message.analysis_id === analysis.analysis_id ? (
-          <AssistantAnalysisBlock analysis={analysis} />
+          <AssistantAnalysisBlock analysis={analysis} onAsk={onAsk} />
+        ) : message.analysis_id ? (
+          // Earlier turns (and every turn after a reload) link to their
+          // persisted, already-verified analysis instead of re-running it.
+          <Link
+            href={`/analysis/${message.analysis_id}`}
+            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+          >
+            View verified analysis
+            <ArrowRight className="size-3.5" aria-hidden />
+          </Link>
         ) : null}
       </div>
     </div>
@@ -334,7 +361,12 @@ export default function ConversationPage() {
 
       <div className="mt-8 space-y-8">
         {conversation.messages.map((m) => (
-          <MessageView key={m.id} message={m} analysis={latest} />
+          <MessageView
+            key={m.id}
+            message={m}
+            analysis={latest}
+            onAsk={sending ? undefined : (q) => void handleSend(q)}
+          />
         ))}
       </div>
 

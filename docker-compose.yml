@@ -15,12 +15,24 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-souly}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18 moved PGDATA to /var/lib/postgresql/18/docker and declares
+      # its VOLUME at the parent path. Mounting the old .../data path here sends
+      # data to an anonymous volume and loses it when the container is recreated.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-souly}"]
       interval: 5s
       timeout: 3s
       retries: 20
+    # Bounded resources and log growth for the single-VM v1 stack (M4).
+    # Override per host with the variables in .env; see docs/deployment/DEPLOYMENT.md.
+    mem_limit: ${DB_MEM_LIMIT:-1g}
+    cpus: ${DB_CPUS:-1.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Not published to the host by default; only the backend talks to it.
     # To inspect from the host, add:  ports: ["5432:5432"]
 
@@ -34,13 +46,28 @@ services:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-souly}
       SOULY_API_KEY: ${SOULY_API_KEY:?set SOULY_API_KEY}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
-      SUPABASE_URL: ${SUPABASE_URL:?set SUPABASE_URL}
-      SUPABASE_JWT_AUDIENCE: ${SUPABASE_JWT_AUDIENCE:-authenticated}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET}
+      AUTH_REQUIRE_EMAIL_VERIFICATION: ${AUTH_REQUIRE_EMAIL_VERIFICATION:-false}
+      GUEST_ACCESS_ENABLED: ${GUEST_ACCESS_ENABLED:-false}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
+      EMAIL_FROM: ${EMAIL_FROM:-souly@localhost}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
       SOULY_BOOTSTRAP_OWNER_EMAIL: ${SOULY_BOOTSTRAP_OWNER_EMAIL:-legacy-owner@souly.local}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      # Required, explicit production origin(s); the backend refuses to start
+      # with a wildcard or a missing value.
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
       MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-62914560}
       RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-120}
       RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      # The backend is only reachable through the Next.js BFF on the Compose
+      # network / loopback; the BFF forwards the client address it trusts.
+      # Set false only if clients call the backend directly (not this stack).
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
       AI_PROVIDER: ${AI_PROVIDER:-openai_compatible}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_BASE_URL: ${AI_BASE_URL:-}
@@ -55,20 +82,28 @@ services:
       # lost whenever the container is recreated.
       - exports:/srv/app/storage
     ports:
-      - "8000:8000"
+      # Loopback only: the Next.js proxy reaches this over the Compose network.
+      # A host reverse proxy (Caddy) should expose only the frontend on 443.
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
       interval: 10s
       timeout: 3s
       retries: 12
+    # Sized for concurrent uploads (MAX_CONCURRENT_UPLOADS), PDF/PPTX rendering
+    # and AI analysis. Raise BACKEND_MEM_LIMIT before raising
+    # MAX_CONCURRENT_UPLOADS or MAX_UPLOAD_SIZE_MB.
+    mem_limit: ${BACKEND_MEM_LIMIT:-2g}
+    cpus: ${BACKEND_CPUS:-2.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   frontend:
     build:
       context: ./frontend
-      args:
-        # Publishable values inlined by Next.js at build time.
-        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:?set NEXT_PUBLIC_SUPABASE_URL}
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:?set NEXT_PUBLIC_SUPABASE_ANON_KEY}
     restart: unless-stopped
     depends_on:
       backend:
@@ -78,8 +113,28 @@ services:
       SOULY_API_KEY: ${SOULY_API_KEY:?set SOULY_API_KEY}
       SOULY_BACKEND_URL: http://backend:8000
       SOULY_MAX_REQUEST_BYTES: ${SOULY_MAX_REQUEST_BYTES:-62914560}
+      # Must stay above the backend's MAX_INVESTIGATION_RUNTIME_SECONDS and
+      # below Caddy's upstream response_header_timeout (see docs/deployment/DEPLOYMENT.md).
+      SOULY_BACKEND_TIMEOUT_MS: ${SOULY_BACKEND_TIMEOUT_MS:-660000}
+      SOULY_GUEST_ACCESS: ${SOULY_GUEST_ACCESS:-false}
+      SOULY_COOKIE_SECURE: ${SOULY_COOKIE_SECURE:-}
     ports:
-      - "3000:3000"
+      # Loopback only; terminate TLS in Caddy and proxy to 127.0.0.1:3000.
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      # Next standalone binds to the container hostname, not loopback.
+      test: ["CMD", "node", "-e", "fetch('http://'+process.env.HOSTNAME+':3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    # Node/Next serving only: rendering and data work happen in the backend.
+    mem_limit: ${FRONTEND_MEM_LIMIT:-768m}
+    cpus: ${FRONTEND_CPUS:-1.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   pgdata:

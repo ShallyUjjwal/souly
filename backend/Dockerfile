@@ -33,4 +33,16 @@ EXPOSE 8000
 # Entrypoint applies pending migrations, then starts the ASGI server.
 # All configuration comes from the environment (DATABASE_URL, SOULY_API_KEY,
 # AI_*, CORS_ORIGINS); nothing is baked in at build time.
-ENTRYPOINT ["/bin/sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+#
+# Uvicorn's raw access log is disabled because capability tokens appear in
+# share URLs. The application middleware emits an equivalent access log with
+# those paths redacted.
+#
+# Migrations run through app.migrate, which takes a PostgreSQL advisory lock so
+# two containers can never apply DDL concurrently (docs/deployment/DEPLOYMENT.md). The
+# plain `alembic upgrade head` path still works for a manual release job.
+#
+# One worker on purpose: rate limits, the report scheduler, guest purge and
+# BFF refresh coordination are in-process (docs/deployment/DEPLOYMENT.md). A bounded
+# graceful shutdown keeps container restarts from waiting on hung requests.
+ENTRYPOINT ["/bin/sh", "-c", "python -m app.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --timeout-graceful-shutdown 30 --no-access-log"]

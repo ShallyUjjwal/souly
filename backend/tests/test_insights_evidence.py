@@ -3,7 +3,10 @@ extraction and validation only operate on an already-built AnalysisResult and
 plain calculated values.
 """
 
+import pytest
+
 from app.insights.evidence import (
+    direction_claims_agree,
     evidence_columns_exist,
     extract_verified_facts,
     statement_numbers_are_supported,
@@ -16,6 +19,15 @@ def _trend_result() -> AnalysisResult:
     return AnalysisResult(
         columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
         rows=[{"quarter": "2024-04-01", "revenue": "520000"}, {"quarter": "2024-07-01", "revenue": "424000"}],
+        row_count=2,
+        truncated=False,
+    )
+
+
+def _rising_trend_result() -> AnalysisResult:
+    return AnalysisResult(
+        columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"quarter": "2024-01-01", "revenue": "100"}, {"quarter": "2024-04-01", "revenue": "150"}],
         row_count=2,
         truncated=False,
     )
@@ -55,6 +67,77 @@ def test_extract_facts_trend_computes_percentage_change():
     assert facts.facts["change"] == -96000.0
     assert round(facts.facts["percentage_change"], 2) == -18.46
     assert facts.facts["trend_direction"] == "decreasing"
+
+
+def test_extract_facts_trend_ignores_descending_row_order():
+    """ORDER BY quarter DESC returned 2024-07 before 2024-04; the earliest is
+    still the first endpoint, so the change stays a decline."""
+    result = AnalysisResult(
+        columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"quarter": "2024-07-01", "revenue": "424000"}, {"quarter": "2024-04-01", "revenue": "520000"}],
+        row_count=2,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert facts.facts["change"] == -96000.0
+    assert round(facts.facts["percentage_change"], 2) == -18.46
+    assert facts.facts["trend_direction"] == "decreasing"
+
+
+def test_extract_facts_trend_orders_unordered_rows_by_date():
+    result = AnalysisResult(
+        columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
+        rows=[
+            {"quarter": "2024-07-01", "revenue": "424000"},
+            {"quarter": "2024-01-01", "revenue": "500000"},
+            {"quarter": "2024-04-01", "revenue": "520000"},
+        ],
+        row_count=3,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert facts.facts["first_revenue"] == 500000.0
+    assert facts.facts["last_revenue"] == 424000.0
+    assert facts.facts["change"] == -76000.0
+    assert facts.facts["trend_direction"] == "decreasing"
+
+
+def test_extract_facts_no_trend_when_date_unparseable():
+    result = AnalysisResult(
+        columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"quarter": "unknown", "revenue": "100"}, {"quarter": "2024-04-01", "revenue": "150"}],
+        row_count=2,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert "change" not in facts.facts
+    assert "trend_direction" not in facts.facts
+    # The raw cells are still database-computed values the model may cite.
+    assert facts.numeric_values() == [100.0, 150.0]
+
+
+def test_extract_facts_no_trend_when_date_missing():
+    result = AnalysisResult(
+        columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"quarter": None, "revenue": "100"}, {"quarter": "2024-04-01", "revenue": "150"}],
+        row_count=2,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert "change" not in facts.facts
+    assert "trend_direction" not in facts.facts
+
+
+def test_extract_facts_no_trend_when_dates_duplicated():
+    result = AnalysisResult(
+        columns=[ResultColumn(name="quarter", type="date"), ResultColumn(name="revenue", type="numeric")],
+        rows=[{"quarter": "2024-04-01", "revenue": "100"}, {"quarter": "2024-04-01", "revenue": "150"}],
+        row_count=2,
+        truncated=False,
+    )
+    facts = extract_verified_facts(result)
+    assert "change" not in facts.facts
+    assert "trend_direction" not in facts.facts
 
 
 def test_extract_facts_ranking_computes_top_bottom_and_share():
@@ -221,6 +304,98 @@ def test_validate_insight_claim_rejects_invented_column():
         result=_trend_result(),
         verified_values=facts.numeric_values(),
     ) is False
+
+
+# --------------------------------------------------- direction verification
+
+
+@pytest.mark.parametrize("word", ["increased", "rose", "grew", "climbed", "gained", "up"])
+def test_increase_wording_rejected_for_declining_trend(word):
+    """-18.46% is within tolerance of "18.5", so only the direction check can
+    tell that "increased by 18.5%" is false."""
+    facts = extract_verified_facts(_trend_result())
+    assert not validate_insight_claim(
+        evidence_columns=["revenue"],
+        statement=f"Revenue {word} by 18.5%.",
+        result=_trend_result(),
+        verified_values=facts.numeric_values(),
+    )
+
+
+@pytest.mark.parametrize("word", ["decreased", "fell", "dropped", "declined", "down", "lower"])
+def test_decrease_wording_accepted_for_declining_trend(word):
+    facts = extract_verified_facts(_trend_result())
+    assert validate_insight_claim(
+        evidence_columns=["revenue"],
+        statement=f"Revenue {word} by 18.5%.",
+        result=_trend_result(),
+        verified_values=facts.numeric_values(),
+    )
+
+
+@pytest.mark.parametrize("word", ["increased", "rose", "up", "grew"])
+def test_increase_wording_accepted_for_rising_trend(word):
+    facts = extract_verified_facts(_rising_trend_result())
+    assert validate_insight_claim(
+        evidence_columns=["revenue"],
+        statement=f"Revenue {word}.",
+        result=_rising_trend_result(),
+        verified_values=facts.numeric_values(),
+    )
+
+
+@pytest.mark.parametrize("word", ["decreased", "fell", "down", "dropped"])
+def test_decrease_wording_rejected_for_rising_trend(word):
+    facts = extract_verified_facts(_rising_trend_result())
+    assert not validate_insight_claim(
+        evidence_columns=["revenue"],
+        statement=f"Revenue {word}.",
+        result=_rising_trend_result(),
+        verified_values=facts.numeric_values(),
+    )
+
+
+def test_neutral_statement_without_direction_claim_is_unaffected():
+    facts = extract_verified_facts(_trend_result())
+    assert validate_insight_claim(
+        evidence_columns=["revenue", "quarter"],
+        statement="Revenue was 520,000 in Q2 and 424,000 in Q3.",
+        result=_trend_result(),
+        verified_values=facts.numeric_values(),
+    ) is True
+
+
+def test_negated_direction_word_is_not_treated_as_a_claim():
+    facts = extract_verified_facts(_trend_result())
+    assert validate_insight_claim(
+        evidence_columns=["revenue"],
+        statement="Revenue did not increase, ending at 424,000.",
+        result=_trend_result(),
+        verified_values=facts.numeric_values(),
+    ) is True
+
+
+def test_direction_check_is_skipped_for_non_trend_results():
+    """A ranking result has no single verified change, so wording is not
+    rejected on direction grounds (numeric/column checks still apply)."""
+    facts = extract_verified_facts(_ranking_result())
+    assert validate_insight_claim(
+        evidence_columns=["region", "revenue"],
+        statement="North increased its revenue to 125,000.",
+        result=_ranking_result(),
+        verified_values=facts.numeric_values(),
+    ) is True
+
+
+def test_direction_claims_agree_helper_covers_flat_change():
+    assert direction_claims_agree("Revenue stayed flat.", 0.0) is True
+    assert direction_claims_agree("Revenue increased.", 0.0) is False
+    assert direction_claims_agree("Revenue decreased.", 0.0) is False
+    assert direction_claims_agree("Revenue decreased.", None) is True
+
+
+def test_statement_asserting_both_directions_is_not_rejected_on_direction():
+    assert direction_claims_agree("Revenue rose while costs fell.", -50.0) is True
 
 
 def test_validate_insight_claim_rejects_fabricated_number_even_with_valid_columns():

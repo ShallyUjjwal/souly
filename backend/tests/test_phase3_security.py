@@ -40,7 +40,8 @@ def _production_settings(**overrides) -> Settings:
         "souly_api_key": "x" * 40,
         "cors_origins": "https://app.example.com",
         "auth_required": True,
-        "supabase_url": "https://test.supabase.co",
+        "auth_jwt_secret": "s" * 48,
+        "public_base_url": "https://app.example.com",
     }
     values.update(overrides)
     return Settings(**values)
@@ -67,6 +68,25 @@ def test_production_accepts_explicit_secure_configuration():
     assert settings.is_production is True
     assert settings.rate_limiting_enabled is True
     assert settings.cors_origins_list == ["https://app.example.com"]
+
+
+def test_production_requires_a_single_application_process():
+    # Rate limits, the scheduler, guest purge and BFF refresh coordination are
+    # in-process, so a second worker silently breaks them.
+    with pytest.raises(ConfigurationError):
+        _production_settings(web_concurrency=4)
+    assert _production_settings().web_concurrency == 1
+
+
+def test_database_timeouts_must_be_positive():
+    assert _production_settings().db_connect_timeout_seconds == 10
+    assert _production_settings().db_pool_timeout_seconds == 15
+    for overrides in (
+        {"db_connect_timeout_seconds": 0},
+        {"db_pool_timeout_seconds": 0},
+    ):
+        with pytest.raises(ConfigurationError):
+            _production_settings(**overrides)
 
 
 def test_config_errors_never_echo_secret_values():

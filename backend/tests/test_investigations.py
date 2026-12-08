@@ -51,8 +51,14 @@ class ScriptedAnalystAI(AIProvider):
                     "supported": True,
                     "analysis_type": "aggregation",
                     "confidence": 0.9,
+                    # The SQL must answer the question asked: a "by month"
+                    # question answered with a by-region query is (correctly)
+                    # refused by the plan-conformance check.
                     "sql": (
-                        f'SELECT "region" AS "Region", SUM("revenue") AS "Revenue" '
+                        f'SELECT "month" AS "Month", SUM("revenue") AS "Revenue" '
+                        f'FROM "{self._table}" GROUP BY "month" ORDER BY "Month"'
+                        if "by month" in user_prompt.lower()
+                        else f'SELECT "region" AS "Region", SUM("revenue") AS "Revenue" '
                         f'FROM "{self._table}" GROUP BY "region" ORDER BY "Region"'
                     ),
                 }

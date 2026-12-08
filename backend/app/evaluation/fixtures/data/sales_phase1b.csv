@@ -1,0 +1,121 @@
+order_id,order_date,region,product,channel,units,unit_price,revenue,cost,order_status
+SO-1001,2025-01-06,North,Aurora Desk Lamp,Retail,7,90.00,0.00,0.00,cancelled
+SO-1002,2025-01-20,North,Vertex Monitor,Retail,1,285.00,285.00,156.75,completed
+SO-1003,2025-01-28,West,Vertex Monitor,Online,2,380.00,760.00,418.00,completed
+SO-1004,2025-01-06,South,Nimbus Chair,Online,6,260.00,1560.00,1092.00,completed
+SO-1005,2025-01-07,South,Nimbus Chair,Online,1,140.00,140.00,77.00,completed
+SO-1006,2025-01-19,South,Vertex Monitor,Partner,1,320.00,320.00,208.00,completed
+SO-1007,2025-01-21,South,Aurora Desk Lamp,Retail,8,65.00,520.00,286.00,completed
+SO-1008,2025-01-05,West,Orbit Keyboard,Online,3,95.00,0.00,0.00,cancelled
+SO-1009,2025-01-13,East,Vertex Monitor,Partner,1,270.00,270.00,175.50,completed
+SO-1010,2025-01-08,North,Aurora Desk Lamp,Partner,1,80.00,80.00,56.00,completed
+SO-1011,2025-02-17,East,Aurora Desk Lamp,Partner,1,45.00,45.00,29.25,completed
+SO-1012,2025-02-02,North,Nimbus Chair,Retail,8,155.00,1240.00,806.00,completed
+SO-1013,2025-02-11,West,Vertex Monitor,Partner,6,315.00,1890.00,1134.00,completed
+SO-1014,2025-02-15,East,Aurora Desk Lamp,Partner,8,95.00,760.00,494.00,completed
+SO-1015,2025-02-19,West,Aurora Desk Lamp,Partner,6,45.00,0.00,0.00,cancelled
+SO-1016,2025-02-12,East,Vertex Monitor,Online,6,335.00,2010.00,1407.00,completed
+SO-1017,2025-02-20,East,Aurora Desk Lamp,Partner,1,85.00,85.00,51.00,completed
+SO-1018,2025-02-08,East,Aurora Desk Lamp,Online,8,75.00,600.00,390.00,completed
+SO-1019,2025-02-10,West,Nimbus Chair,Partner,7,125.00,875.00,568.75,completed
+SO-1020,2025-02-09,South,Nimbus Chair,Partner,2,125.00,250.00,162.50,completed
+SO-1021,2025-03-08,South,Vertex Monitor,Partner,8,410.00,3280.00,2296.00,completed
+SO-1022,2025-03-17,West,Vertex Monitor,Online,2,290.00,0.00,0.00,cancelled
+SO-1023,2025-03-17,North,Aurora Desk Lamp,Online,5,90.00,450.00,270.00,completed
+SO-1024,2025-03-10,East,Aurora Desk Lamp,Partner,3,55.00,165.00,90.75,completed
+SO-1025,2025-03-09,West,Nimbus Chair,Partner,7,165.00,1155.00,808.50,completed
+SO-1026,2025-03-10,North,Aurora Desk Lamp,Retail,1,65.00,65.00,35.75,completed
+SO-1027,2025-03-17,West,Aurora Desk Lamp,Retail,3,80.00,240.00,168.00,completed
+SO-1028,2025-03-08,West,Orbit Keyboard,Retail,6,125.00,750.00,487.50,completed
+SO-1029,2025-03-07,West,Nimbus Chair,Partner,8,170.00,0.00,0.00,cancelled
+SO-1030,2025-03-25,North,Vertex Monitor,Online,8,390.00,3120.00,1716.00,completed
+SO-1031,2025-04-03,East,Nimbus Chair,Online,6,235.00,1410.00,916.50,completed
+SO-1032,2025-04-02,West,Orbit Keyboard,Online,2,100.00,200.00,140.00,completed
+SO-1033,2025-04-17,South,Orbit Keyboard,Online,1,95.00,95.00,52.25,completed
+SO-1034,2025-04-28,North,Vertex Monitor,Partner,1,315.00,315.00,173.25,completed
+SO-1035,2025-04-01,West,Nimbus Chair,Partner,8,230.00,1840.00,1104.00,completed
+SO-1036,2025-04-26,East,Vertex Monitor,Online,5,385.00,0.00,0.00,cancelled
+SO-1037,2025-04-04,West,Aurora Desk Lamp,Online,2,45.00,90.00,54.00,completed
+SO-1038,2025-04-25,East,Aurora Desk Lamp,Online,3,50.00,150.00,82.50,completed
+SO-1039,2025-04-07,South,Nimbus Chair,Partner,8,170.00,1360.00,816.00,completed
+SO-1040,2025-04-03,South,Vertex Monitor,Partner,8,265.00,2120.00,1272.00,completed
+SO-1041,2025-05-17,North,Nimbus Chair,Online,8,145.00,1160.00,812.00,completed
+SO-1042,2025-05-28,North,Aurora Desk Lamp,Partner,4,65.00,260.00,169.00,completed
+SO-1043,2025-05-02,East,Nimbus Chair,Online,8,215.00,0.00,0.00,cancelled
+SO-1044,2025-05-27,North,Nimbus Chair,Online,1,190.00,190.00,104.50,completed
+SO-1045,2025-05-05,East,Aurora Desk Lamp,Partner,2,65.00,130.00,84.50,completed
+SO-1046,2025-05-01,West,Nimbus Chair,Retail,2,130.00,260.00,143.00,completed
+SO-1047,2025-05-08,North,Nimbus Chair,Retail,5,240.00,1200.00,660.00,completed
+SO-1048,2025-05-28,West,Aurora Desk Lamp,Retail,4,80.00,320.00,176.00,completed
+SO-1049,2025-05-10,South,Vertex Monitor,Online,4,380.00,1520.00,912.00,completed
+SO-1050,2025-05-17,North,Vertex Monitor,Partner,3,375.00,0.00,0.00,cancelled
+SO-1051,2025-06-07,North,Orbit Keyboard,Online,8,65.00,520.00,286.00,completed
+SO-1052,2025-06-11,South,Orbit Keyboard,Retail,2,130.00,260.00,143.00,completed
+SO-1053,2025-06-13,North,Vertex Monitor,Retail,6,410.00,2460.00,1353.00,completed
+SO-1054,2025-06-15,West,Aurora Desk Lamp,Partner,7,55.00,385.00,250.25,completed
+SO-1055,2025-06-25,West,Vertex Monitor,Partner,2,395.00,790.00,553.00,completed
+SO-1056,2025-06-05,East,Aurora Desk Lamp,Retail,4,95.00,380.00,266.00,completed
+SO-1057,2025-06-15,South,Vertex Monitor,Partner,5,380.00,0.00,0.00,cancelled
+SO-1058,2025-06-02,East,Vertex Monitor,Partner,2,400.00,800.00,560.00,completed
+SO-1059,2025-06-05,South,Aurora Desk Lamp,Online,7,85.00,595.00,386.75,completed
+SO-1060,2025-06-09,South,Nimbus Chair,Partner,4,250.00,1000.00,700.00,completed
+SO-1061,2025-07-10,North,Nimbus Chair,Partner,8,190.00,1520.00,912.00,completed
+SO-1062,2025-07-19,East,Orbit Keyboard,Partner,7,110.00,770.00,539.00,completed
+SO-1063,2025-07-10,South,Orbit Keyboard,Online,2,110.00,220.00,121.00,completed
+SO-1064,2025-07-10,South,Orbit Keyboard,Online,7,80.00,0.00,0.00,cancelled
+SO-1065,2025-07-23,North,Vertex Monitor,Retail,2,300.00,600.00,420.00,completed
+SO-1066,2025-07-14,South,Nimbus Chair,Online,4,190.00,760.00,494.00,completed
+SO-1067,2025-07-20,North,Aurora Desk Lamp,Retail,7,65.00,455.00,250.25,completed
+SO-1068,2025-07-22,North,Vertex Monitor,Online,5,290.00,1450.00,797.50,completed
+SO-1069,2025-07-26,South,Vertex Monitor,Partner,3,240.00,720.00,468.00,completed
+SO-1070,2025-07-22,East,Aurora Desk Lamp,Partner,3,65.00,195.00,126.75,completed
+SO-1071,2025-08-11,South,Orbit Keyboard,Retail,6,140.00,0.00,0.00,cancelled
+SO-1072,2025-08-22,East,Vertex Monitor,Retail,4,270.00,1080.00,648.00,completed
+SO-1073,2025-08-25,East,Orbit Keyboard,Online,4,85.00,340.00,187.00,completed
+SO-1074,2025-08-07,South,Vertex Monitor,Partner,4,370.00,1480.00,962.00,completed
+SO-1075,2025-08-18,North,Aurora Desk Lamp,Online,2,75.00,150.00,105.00,completed
+SO-1076,2025-08-07,West,Orbit Keyboard,Partner,8,95.00,760.00,418.00,completed
+SO-1077,2025-08-09,West,Orbit Keyboard,Online,3,120.00,360.00,234.00,completed
+SO-1078,2025-08-16,North,Aurora Desk Lamp,Retail,4,90.00,0.00,0.00,cancelled
+SO-1079,2025-08-06,North,Nimbus Chair,Retail,4,180.00,720.00,396.00,completed
+SO-1080,2025-08-21,East,Nimbus Chair,Online,1,135.00,135.00,87.75,completed
+SO-1081,2025-09-05,East,Orbit Keyboard,Online,5,135.00,675.00,472.50,completed
+SO-1082,2025-09-01,West,Vertex Monitor,Online,1,235.00,235.00,141.00,completed
+SO-1083,2025-09-26,North,Orbit Keyboard,Partner,5,90.00,450.00,292.50,completed
+SO-1084,2025-09-19,East,Vertex Monitor,Partner,7,330.00,2310.00,1270.50,completed
+SO-1085,2025-09-05,East,Nimbus Chair,Online,5,160.00,0.00,0.00,cancelled
+SO-1086,2025-09-03,South,Vertex Monitor,Partner,2,320.00,640.00,416.00,completed
+SO-1087,2025-09-11,North,Vertex Monitor,Retail,7,390.00,2730.00,1638.00,completed
+SO-1088,2025-09-04,East,Nimbus Chair,Retail,6,180.00,1080.00,756.00,completed
+SO-1089,2025-09-07,West,Vertex Monitor,Retail,3,370.00,1110.00,721.50,completed
+SO-1090,2025-09-08,West,Nimbus Chair,Online,5,145.00,725.00,507.50,completed
+SO-1091,2025-10-03,West,Vertex Monitor,Retail,1,330.00,330.00,214.50,completed
+SO-1092,2025-10-18,North,Nimbus Chair,Retail,2,230.00,0.00,0.00,cancelled
+SO-1093,2025-10-20,North,Vertex Monitor,Online,6,385.00,2310.00,1386.00,completed
+SO-1094,2025-10-13,West,Vertex Monitor,Retail,4,360.00,1440.00,936.00,completed
+SO-1095,2025-10-13,North,Aurora Desk Lamp,Online,8,65.00,520.00,364.00,completed
+SO-1096,2025-10-08,South,Aurora Desk Lamp,Retail,4,70.00,280.00,196.00,completed
+SO-1097,2025-10-25,West,Nimbus Chair,Retail,5,160.00,800.00,440.00,completed
+SO-1098,2025-10-11,South,Aurora Desk Lamp,Online,4,45.00,180.00,99.00,completed
+SO-1099,2025-10-18,East,Orbit Keyboard,Retail,5,90.00,0.00,0.00,cancelled
+SO-1100,2025-10-25,South,Orbit Keyboard,Retail,8,85.00,680.00,408.00,completed
+SO-1101,2025-11-01,South,Orbit Keyboard,Online,2,105.00,210.00,115.50,completed
+SO-1102,2025-11-28,North,Aurora Desk Lamp,Online,5,45.00,225.00,135.00,completed
+SO-1103,2025-11-01,West,Aurora Desk Lamp,Partner,2,85.00,170.00,93.50,completed
+SO-1104,2025-11-03,East,Nimbus Chair,Retail,8,175.00,1400.00,840.00,completed
+SO-1105,2025-11-26,East,Aurora Desk Lamp,Online,1,95.00,95.00,61.75,completed
+SO-1106,2025-11-16,North,Aurora Desk Lamp,Partner,7,65.00,0.00,0.00,cancelled
+SO-1107,2025-11-06,West,Orbit Keyboard,Retail,6,135.00,810.00,486.00,completed
+SO-1108,2025-11-24,East,Orbit Keyboard,Partner,6,65.00,390.00,234.00,completed
+SO-1109,2025-11-26,North,Nimbus Chair,Online,4,145.00,580.00,348.00,completed
+SO-1110,2025-11-12,East,Nimbus Chair,Retail,1,250.00,250.00,175.00,completed
+SO-1111,2025-12-17,East,Nimbus Chair,Online,5,175.00,875.00,568.75,completed
+SO-1112,2025-12-20,South,Aurora Desk Lamp,Retail,1,50.00,50.00,27.50,completed
+SO-1113,2025-12-26,East,Vertex Monitor,Retail,4,340.00,0.00,0.00,cancelled
+SO-1114,2025-12-14,East,Nimbus Chair,Online,8,215.00,1720.00,1118.00,completed
+SO-1115,2025-12-21,East,Nimbus Chair,Partner,7,230.00,1610.00,1127.00,completed
+SO-1116,2025-12-07,West,Vertex Monitor,Online,5,355.00,1775.00,1242.50,completed
+SO-1117,2025-12-05,East,Nimbus Chair,Retail,7,160.00,1120.00,784.00,completed
+SO-1118,2025-12-24,North,Nimbus Chair,Partner,2,160.00,320.00,176.00,completed
+SO-1119,2025-12-23,South,Orbit Keyboard,Retail,1,115.00,115.00,74.75,completed
+SO-1120,2025-12-21,North,Vertex Monitor,Retail,7,310.00,0.00,0.00,cancelled

@@ -1,0 +1,26 @@
+sequenceDiagram
+    actor User
+    participant Browser
+    participant Next as Next.js middleware / BFF
+    participant API as FastAPI (Souly auth)
+    participant DB as PostgreSQL
+
+    User->>Browser: Open login page
+    Browser->>Next: POST /api/auth/login (same-origin, CSRF token)
+    Next->>API: POST /auth/login + server API key
+    API->>DB: Argon2id verify, create session, store refresh-token hash
+    API-->>Next: Access token (15 min) + refresh token
+    Next-->>Browser: HttpOnly cookies souly_access / souly_refresh (no tokens in body)
+    Browser->>Next: Request protected page or /api/backend/*
+    alt no session cookie
+        Next-->>Browser: Redirect to /login?next=...
+    else access token missing or expiring
+        Next->>API: POST /auth/refresh (rotate; reuse revokes session)
+        API-->>Next: New token pair
+    end
+    Next->>API: Proxy request with bearer token and server API key
+    API->>API: Verify HS256 signature, iss, aud, exp, typ, sid
+    API->>DB: Session active? Resolve user and workspace membership
+    DB-->>API: User + role
+    API-->>Next: Authorized response
+    Next-->>Browser: Workspace data (+ refreshed cookies)

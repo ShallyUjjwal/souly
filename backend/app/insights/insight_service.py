@@ -20,7 +20,7 @@ from app.ai.provider import AIProvider, AIProviderError, AIResponseError, AITime
 from app.analysis.schemas import AnalysisPlan
 from app.analysis.types import AnalysisType
 from app.config import get_settings
-from app.insights.evidence import extract_verified_facts, statement_numbers_are_supported, validate_insight_claim
+from app.insights.evidence import extract_verified_facts, validate_insight_claim
 from app.insights.insight_generator import InsightGenerator
 from app.insights.schemas import BusinessInsightResponse, Insight, InsightEvidence, SuggestedAnalysis
 from app.models import Dataset
@@ -260,7 +260,16 @@ class InsightService:
             )
 
         summary = ai_response.summary
-        if not statement_numbers_are_supported(summary, verified_values):
+        # The summary goes through the same evidence gate as every insight:
+        # numbers, direction, stated counts and causal wording are all checked
+        # against the executed result, so a fluent but unsupported summary is
+        # replaced by the deterministic one.
+        if not validate_insight_claim(
+            evidence_columns=[],
+            statement=summary,
+            result=result,
+            verified_values=verified_values,
+        ):
             logger.warning("Rejected unsupported summary claim for analysis_type=%s", analysis_type)
             summary = _fallback_summary(result)
 

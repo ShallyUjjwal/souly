@@ -15,12 +15,91 @@ Both emit the application's standard error envelope and are safe to use from
 tests with custom limits.
 """
 
+import ipaddress
 import json
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 
 from starlette.datastructures import Headers
+
+
+def normalize_client_ip(raw: str | None) -> str | None:
+    """Return a canonical IP address, or None for anything that is not an IP.
+
+    Accepts optional brackets/ports ("[2001:db8::1]:443", "203.0.113.9:51234").
+    Invalid values are rejected so a forged header can never become a limiter key.
+    """
+    if not raw:
+        return None
+    candidate = raw.strip().strip('"')
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    elif candidate.count(":") == 1:
+        host, _, port = candidate.rpartition(":")
+        if port.isdigit():
+            candidate = host
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def forwarded_client_ip(header: str | None) -> str | None:
+    """The rightmost valid X-Forwarded-For hop.
+
+    The nearest trusted proxy appends (or replaces) the address it observed, so
+    the rightmost value is the one that proxy vouches for. Anything to its left
+    was supplied by the client and must not become a rate-limit identity.
+    """
+    if not header:
+        return None
+    for hop in reversed(header.split(",")):
+        normalized = normalize_client_ip(hop)
+        if normalized:
+            return normalized
+    return None
+
+
+# Peers allowed to supply X-Forwarded-For when TRUST_PROXY_HEADERS=true.
+# Loopback plus RFC1918/ULA private space covers the documented topology:
+# Caddy -> Next.js BFF -> backend, all on one host / Compose network.
+DEFAULT_TRUSTED_PROXY_NETWORKS = (
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "fc00::/7",
+)
+
+
+@lru_cache(maxsize=16)
+def _trusted_networks(trusted_proxies: str) -> tuple:
+    entries = [entry.strip() for entry in trusted_proxies.split(",") if entry.strip()]
+    if not entries:
+        entries = list(DEFAULT_TRUSTED_PROXY_NETWORKS)
+    networks = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            continue
+    return tuple(networks)
+
+
+def is_trusted_proxy(peer: str | None, trusted_proxies: str = "") -> bool:
+    """True when the direct socket peer is an allowed proxy.
+
+    Forwarded headers are only meaningful when the hop that supplied them is
+    trusted. A forged X-Forwarded-For from anywhere else is ignored entirely.
+    """
+    normalized = normalize_client_ip(peer)
+    if not normalized:
+        return False
+    address = ipaddress.ip_address(normalized)
+    return any(address in network for network in _trusted_networks(trusted_proxies))
 
 
 def _json_response(status: int, payload: dict, extra_headers: list[tuple[bytes, bytes]] | None = None) -> tuple[list, bytes]:
@@ -108,21 +187,29 @@ class SlidingWindowRateLimiter:
 
 
 class RateLimitMiddleware:
-    def __init__(self, app, limiter: SlidingWindowRateLimiter, *, trust_proxy_headers: bool = False):
+    def __init__(
+        self,
+        app,
+        limiter: SlidingWindowRateLimiter,
+        *,
+        trust_proxy_headers: bool = False,
+        trusted_proxies: str = "",
+    ):
         self.app = app
         self.limiter = limiter
         self.trust_proxy_headers = trust_proxy_headers
+        self.trusted_proxies = trusted_proxies
 
     @staticmethod
-    def _client_ip(scope, trust_proxy_headers: bool) -> str:
-        if trust_proxy_headers:
-            forwarded = Headers(scope=scope).get("x-forwarded-for")
-            if forwarded:
-                candidate = forwarded.split(",", 1)[0].strip()
-                if candidate:
-                    return candidate
+    def _client_ip(scope, trust_proxy_headers: bool, trusted_proxies: str = "") -> str:
         client = scope.get("client")
-        return client[0] if client else "unknown"
+        peer = client[0] if client else None
+        if trust_proxy_headers and is_trusted_proxy(peer, trusted_proxies):
+            forwarded = Headers(scope=scope).get("x-forwarded-for")
+            candidate = forwarded_client_ip(forwarded)
+            if candidate:
+                return candidate
+        return peer or "unknown"
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -133,7 +220,7 @@ class RateLimitMiddleware:
             return
 
         allowed, retry_after = self.limiter.check(
-            self._client_ip(scope, self.trust_proxy_headers)
+            self._client_ip(scope, self.trust_proxy_headers, self.trusted_proxies)
         )
         if not allowed:
             await _send_json(

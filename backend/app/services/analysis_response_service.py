@@ -25,7 +25,13 @@ from app.schemas.analysis_response import (
     SQLEvidence,
 )
 from app.schemas.analysis_result import AnalysisResult
-from app.services.analysis_calculations import format_number, rank_rows_descending, to_number, trend_direction
+from app.services.analysis_calculations import (
+    format_number,
+    order_rows_by_date,
+    rank_rows_descending,
+    to_number,
+    trend_direction,
+)
 from app.visualization.recommender import VisualizationRecommender
 from app.visualization.schemas import VisualizationResponse
 
@@ -72,7 +78,14 @@ def generate_deterministic_summary(result: AnalysisResult) -> str | None:
     # One date/datetime + one numeric column, multiple rows -> trend-style.
     if date_cols and len(numeric_cols) == 1 and result.row_count > 1:
         date_col, value_col = date_cols[0], numeric_cols[0]
-        first_row, last_row = result.rows[0], result.rows[-1]
+        # Chronological order comes from the date column, never from row order
+        # (SQL may sort descending or not at all -- reading rows[0] as "before"
+        # would flip the direction and the endpoints). No establishable order ->
+        # no trend sentence.
+        ordered_rows = order_rows_by_date(result.rows, date_col.name)
+        if ordered_rows is None:
+            return None
+        first_row, last_row = ordered_rows[0], ordered_rows[-1]
         first_value = to_number(first_row.get(value_col.name))
         last_value = to_number(last_row.get(value_col.name))
         if first_value is None or last_value is None:
@@ -87,16 +100,22 @@ def generate_deterministic_summary(result: AnalysisResult) -> str | None:
     return None
 
 
-def build_analysis_brief(analysis: Analysis, dataset_id: uuid.UUID) -> AnalysisBrief:
+def build_analysis_brief(
+    analysis: Analysis,
+    dataset_id: uuid.UUID,
+    *,
+    dataset_name: str | None = None,
+) -> AnalysisBrief:
     """The compact, renderable slice of an analysis (result, visualization,
     insights) shared by conversation turns AND dashboard boards. Built from the
     persisted analysis row -- never re-executes anything."""
-    response = AnalysisResponseService().build(analysis, dataset_id)
+    response = AnalysisResponseService().build(analysis, dataset_id, dataset_name=dataset_name)
     return AnalysisBrief(
         analysis_id=response.analysis_id,
         status=response.status,
         question=response.question,
         analysis_type=response.analysis_type,
+        dataset_name=response.evidence.dataset_name,
         sql=response.sql.model_dump(mode="json") if response.sql else None,
         result=response.result.model_dump(mode="json") if response.result else None,
         visualization=(
@@ -113,6 +132,10 @@ def _derived_error(status: str | None, validation_data: dict | None) -> dict | N
     Derived from what the backend recorded -- never from model text."""
     if status == "validation_failed":
         reason = (validation_data or {}).get("reason") or "The generated query failed validation."
+        # The public code stays SQL_VALIDATION_FAILED (clients branch on it);
+        # the specific rejection -- an unauthorized table is a different problem
+        # and a different fix from an unsafe write or a self-join that would
+        # duplicate rows -- is carried in sql.rejection_reasons.
         return {
             "code": "SQL_VALIDATION_FAILED",
             "message": f"{reason} The query was blocked before it reached your data, so nothing was run.",
@@ -130,7 +153,13 @@ class AnalysisResponseService:
     def __init__(self, recommender: VisualizationRecommender | None = None):
         self._recommender = recommender or VisualizationRecommender()
 
-    def build(self, analysis: Analysis, dataset_id: uuid.UUID) -> AnalysisResponse:
+    def build(
+        self,
+        analysis: Analysis,
+        dataset_id: uuid.UUID,
+        *,
+        dataset_name: str | None = None,
+    ) -> AnalysisResponse:
         metadata = analysis.result_metadata or {}
 
         result_data = metadata.get("result")
@@ -172,6 +201,7 @@ class AnalysisResponseService:
 
         evidence = AnalysisEvidence(
             dataset_id=dataset_id,
+            dataset_name=dataset_name,
             analysis_id=analysis.id,
             validated_sql=bool(sql and sql.validated),
             # "executed" means the query genuinely ran and returned a result --

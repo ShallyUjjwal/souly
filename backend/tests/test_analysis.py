@@ -155,6 +155,39 @@ def test_supported_question_returns_completed_result(make_client, ready_dataset)
     assert ready_dataset.table_name in body["sql"]["query"]
     assert body["sql"]["validated"] is True
     assert body["clarification_question"] is None
+
+
+def test_generated_and_executed_sql_are_consistent(make_client, ready_dataset):
+    raw = f'SELECT   SUM(revenue) AS total_revenue\nFROM "{ready_dataset.table_name}";'
+    fake = FakeAIProvider(
+        response=SQLGenerationResult(
+            supported=True,
+            analysis_type="kpi",
+            confidence=0.95,
+            sql=raw,
+            clarification_needed=False,
+            clarification_question=None,
+        )
+    )
+    client = make_client(fake)
+    response = client.post(
+        "/analysis/query",
+        json={"dataset_id": str(ready_dataset.id), "question": "What is total revenue?"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "completed"
+    assert body["evidence"]["executed"] is True
+    # The proposal is preserved verbatim; execution uses the validator's
+    # normalized form of that exact statement (no independent rewrite).
+    assert body["sql"]["query"] == raw
+    executed = body["sql"]["executed_query"]
+    assert executed and executed.strip() == executed and not executed.endswith(";")
+    assert ready_dataset.table_name in executed
+    assert body["result"]["rows"][0]["total_revenue"] == "450"
+
+    detail = client.get(f"/analysis/{body['analysis_id']}").json()
+    assert detail["sql"]["executed_query"] == executed
     assert body["error"] is None
 
     assert body["result"]["row_count"] == 1
@@ -641,6 +674,29 @@ def test_provider_error_marks_generation_failed(make_client, ready_dataset):
     )
     assert response.status_code == 201
     assert response.json()["status"] == "generation_failed"
+
+
+@pytestmark_db
+def test_planning_provider_error_is_generation_failed_not_clarification(make_client, ready_dataset):
+    """A planner outage must keep its classified error code and never be
+    presented as a request for the user to rephrase the question."""
+    fake = FakeAIProvider(exception=AIProviderError())
+    client = make_client(fake)
+
+    response = client.post(
+        "/analysis/query",
+        json={"dataset_id": str(ready_dataset.id), "question": "Break down revenue across region."},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "generation_failed"
+    assert (body.get("error") or {}).get("code") == "AI_PROVIDER_ERROR"
+    assert body["sql"] is None
+    assert body["result"] is None
+    assert body["clarification_question"] is None
+    assert fake.call_count == 1  # the planner was attempted, then failed
+    assert fake.plan_call_count == 0  # it raised before returning a plan
+    assert fake.sql_call_count == 0
 
 
 @pytestmark_db

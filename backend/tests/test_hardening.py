@@ -1,10 +1,14 @@
 """Phase 17 hardening tests: request IDs, error-envelope normalization,
-validation-error sanitization, and graceful database-health degradation."""
+validation-error sanitization, log redaction, and graceful database-health
+degradation."""
+
+import logging
 
 from fastapi.testclient import TestClient
 
 from app.database import get_db
 from app.main import app
+from app.middleware import redact_path_for_log
 
 
 def test_request_id_echoed(client: TestClient):
@@ -80,3 +84,29 @@ def test_health_db_degrades_cleanly(client: TestClient):
         app.dependency_overrides.pop(get_db, None)
     assert res.status_code == 503
     assert res.json() == {"status": "degraded", "database": "unreachable"}
+
+
+def test_capability_tokens_are_redacted_from_log_paths():
+    assert redact_path_for_log("/shared/reports/super-secret-token") == (
+        "/shared/reports/[redacted]"
+    )
+    assert redact_path_for_log("/reports/shared/super-secret-token") == (
+        "/reports/shared/[redacted]"
+    )
+    assert redact_path_for_log("/datasets") == "/datasets"
+
+
+def test_share_token_is_not_written_to_access_log(client: TestClient, caplog):
+    token = "super-secret-share-token"
+    with caplog.at_level(logging.INFO, logger="souly.access"):
+        client.get(f"/shared/reports/{token}")
+    # The test client's own httpx logger is not an application log sink; assert
+    # on the middleware/error-handler records the production process owns.
+    owned = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name in {"souly.access", "app.main"}
+    ]
+    assert owned
+    assert token not in "\n".join(owned)
+    assert any("[redacted]" in message for message in owned)
