@@ -21,10 +21,9 @@ This index brings together the nine core Product Management portfolio documents 
 
 ## Presentation files
 
-| Artifact | Availability | Link / note |
-|---|---|---|
-| PPT presentation | Available in the repository | [Souly Presentation.pptx](presentations/Souly_Presentation.pptx) |
-| PDF presentation | No standalone PDF presentation was found in the repository during this index check. | Not currently available; add a PDF link here if a PDF version is created and committed. |
+| Artifact | Link |
+|---|---|
+| PPT presentation | [Souly Presentation.pptx](presentations/Souly_Presentation.pptx) |
 
 ## Recommended reading order
 
