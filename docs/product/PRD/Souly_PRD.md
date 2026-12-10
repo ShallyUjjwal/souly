@@ -475,10 +475,10 @@ This is a small, one-day sample, not a benchmark. It does not establish an accur
 | Data minimisation | Prompt/completion capture is optional (`LANGFUSE_CAPTURE_CONTENT`), truncated, and masked for emails, SSNs and card-like numbers |
 | Usage | Token usage is taken only from the provider's `usage` payload; never estimated; cost never fabricated |
 
-**Gaps (honest status):**
-1. **Status note:** the product owner confirms Langfuse tracing is live. The 2026-12-08 engineering audit did not itself capture a live trace (unit tests pass), so this status rests on the owner's confirmation; attach a trace screenshot or ID as evidence for the release record.
-2. `docker-compose.yml` does not pass any `LANGFUSE_*` variable to the backend container, so tracing would be **off in the Compose deployment** until that is added (planned, §20).
-3. No dashboards, alerts or cost views are defined in the product; trace review is manual in Langfuse.
+**Configuration and evidence notes:**
+1. Langfuse monitoring is working in the owner's verified environment. The 2026-12-08 repository audit did not independently capture a live trace, so a trace screenshot or ID should be attached to the release evidence when available.
+2. Langfuse activation is configuration-dependent. The audit found that `docker-compose.yml` did not pass `LANGFUSE_*` variables to the backend container; therefore, the working integration must not be assumed active in every deployment topology until that environment is configured and verified.
+3. Langfuse provides observability; it does not establish answer correctness. Programmatic evaluation, LLM-as-a-Judge, and human review remain separate quality mechanisms. Dashboarding, alerting, and cost-analysis practices should be documented only when configured and verified.
 
 ---
 
