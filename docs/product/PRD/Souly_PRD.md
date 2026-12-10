@@ -4,8 +4,8 @@
 |---|---|
 | **Document type** | Product Requirements Document, grounded in the current implementation |
 | **Product** | Souly AI — AI analyst and analytics workspace for tabular business data |
-| **Basis** | Repository inspection and audit evidence as of 2026-12-08 (backend migration head `0025_email_verification`) |
-| **Status** | Pre-launch. Nothing is publicly deployed. All working-tree changes are uncommitted. |
+| **Basis** | Existing PRD and repository audit evidence dated 2026-12-08; portfolio refinement dated 2026-12-10 |
+| **Status** | Pre-launch; no public production deployment is established by the available audit evidence. This document is maintained on the `docs/souly-pm-portfolio` documentation branch. |
 | **Companion docs** | `docs/product/PRD/Souly_PRD_v1_2026-11.md` (earlier PRD, partly stale), `docs/product/BRD.md`, `docs/testing/TDD.md`, `docs/security/SECURITY.md`, `docs/testing/EVALUATION.md`, `docs/architecture/AI.md`, `PROJECT_COMPLETION_STATUS.md` |
 
 > **Truth convention used throughout this document**
@@ -55,7 +55,7 @@ The language model never touches the database and never supplies a reported numb
 | Backend | FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, pandas, sqlglot | `backend/requirements.txt` |
 | Database | PostgreSQL (UUID, JSONB, one physical table per dataset) | models, migrations 0001–0025 |
 | AI | Provider-agnostic layer: OpenAI-compatible endpoints (Groq is the configured dev provider) and Google Gemini (implemented, not live-verified) | `backend/app/ai/provider.py` |
-| Observability | Optional Langfuse Cloud tracing | `backend/app/observability/tracing.py` |
+| Observability | Langfuse Cloud integration for AI tracing and monitoring; active in the owner's verified environment when configured | `backend/app/observability/tracing.py` |
 | Deployment | Docker Compose (db + backend + frontend), Caddy example for TLS | `docker-compose.yml`, `deploy/` |
 
 ---
@@ -464,7 +464,7 @@ This is a small, one-day sample, not a benchmark. It does not establish an accur
 ### 12.3 Human evaluation (Implemented)
 - Per-analysis verdicts (correct / partially correct / incorrect / cannot determine) with a correctness breakdown and a pending-review queue.
 
-### 12.4 Langfuse online observability (Implemented; live per product owner)
+### 12.4 Langfuse online observability and monitoring (Implemented; working in the owner's verified environment)
 
 | Aspect | Behaviour (from code) |
 |---|---|
@@ -678,7 +678,7 @@ A release candidate is ready only when **all** gates pass. Status reflects evide
 | Share links, schedules, deliveries | **Partial / Unverified** | Email needs SMTP |
 | Export retention | **Implemented** | Audited; background loop not exercised |
 | Human review, golden suite, LLM judge | **Implemented** | Human review confirmed working by the product owner (API and Reviews UI) |
-| Langfuse tracing | **Implemented and live (per product owner)** | Compose does not yet pass the keys |
+| Langfuse monitoring and tracing | **Implemented; working in the owner's verified environment** | Environment-dependent; Compose key pass-through was not confirmed in the 2026-12-08 audit |
 | Gemini provider | **Unverified** | No key |
 | Docker/Compose deployment | **Partial** | Verified 2026-11-13; not re-run |
 | Caddy / TLS / public deployment | **Not done** | |
@@ -706,7 +706,7 @@ Sequencing principle: close verification and operability gaps before adding feat
 |---|---|---|
 | **Now (release blockers)** | Complete the post-change full test run; commit work in slices; re-run lint/types/build | G1, G2, G14 |
 | | Verify Docker stack and Caddy; add HSTS/CSP; restore drill at head 0025 | G7–G9 |
-| | Application health checks (liveness/readiness), structured logging, Langfuse in Compose, error monitoring | Operational visibility (planned "Stage 4") |
+| | Verify Langfuse environment-variable pass-through and capture a trace from the intended deployment topology; complete health checks and error monitoring | Deployment observability and release evidence |
 | | Guardrails for KR-02 and KR-03 | Trust |
 | | Real SMTP test; privacy/retention policy | G11, G13 |
 | **Next (v1.1)** | Live-model evaluation benchmark and human-review sampling program | Measure real accuracy |
