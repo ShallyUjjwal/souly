@@ -1,193 +1,188 @@
-# Souly AI - Product Definition
+# Souly — Product Overview
 
-## Problem
-
-Small teams can collect data faster than they can analyze it. A CSV or Excel
-file often contains the answer, but getting it requires SQL, statistical
-judgment, and a second tool for charts, narratives, dashboards and reports.
-General-purpose chatbots can write SQL, but they can also invent tables,
-numbers and causes. The product problem is therefore not "generate SQL"; it is
-**deliver a useful answer that remains traceable to a safe, executed query.**
-
-## Target users
-
-- **Founders and operators** who need a defensible answer from a spreadsheet
-  without waiting for an analyst.
-- **Business analysts** who want a faster first pass while retaining SQL,
-  evidence and export controls.
-- **Small data teams** that need workspace separation, reviewable AI and
-  repeatable reporting rather than an ungoverned chatbot.
-
-## Product vision
-
-Make a trustworthy AI analyst available wherever tabular business data lives:
-ask a question, see the verified result, inspect the evidence, and turn it into
-a dashboard or report without losing the chain of custody.
-
-## Product principles
-
-1. **AI proposes; the backend verifies; the user decides.** Generated SQL is
-   untrusted until it passes validation.
-2. **Every number is traceable.** Results come from executed queries, not from
-   model memory.
-3. **Uncertainty is visible.** Possible drivers are not causes; quality scores
-   and anomalies are labeled as heuristics/statistics.
-4. **Read-only by default.** Source datasets are not silently modified.
-5. **Workspace isolation is server-enforced.** UI visibility is not a security
-   control.
-6. **Degrade honestly.** Missing AI, email or identity configuration produces a
-   clear unavailable state, not fabricated success.
-
-## Personas
-
-### Maya - founder/operator
-Uploads a monthly sales export, asks "revenue by region?", checks the SQL and
-exports the result. She values speed but will not repeat a number she cannot
-defend.
-
-### Arjun - business analyst
-Uses Souly for a first pass, then adds verified analyses to a report. He needs
-workspace roles, evidence panels, refresh semantics and PDF/PPTX output.
-
-### Priya - data team lead
-Reviews data models, accepted relationships, SQL validation behavior and
-workspace boundaries. She treats AI suggestions as proposals and requires an
-audit trail for derived data.
-
-## Core user journeys
-
-### A. Dataset to verified answer
-Upload CSV -> profile/preview -> ask a question -> planner chooses an analysis
--> SQL is proposed -> AST validation -> read-only execution -> result, chart,
-insights and evidence -> persisted analysis -> reopen and export.
-
-### B. Follow-up conversation
-Create a conversation -> ask -> receive a verified turn -> ask a follow-up with
-bounded history -> refresh -> history and analyses persist -> delete when done.
-
-### C. Dashboard
-Create a board -> add completed analyses as KPI/chart/table/insight blocks ->
-edit layout -> save -> refresh -> persisted layout and verified content.
-
-### D. Report
-Create a report from a dataset/model -> add sections and analysis-backed blocks
--> edit/preview -> export PDF/PPTX -> optionally share or schedule delivery.
-
-### E. Workspace security
-User A in workspace A cannot read or mutate workspace B's datasets, analyses,
-dashboards, reports, models or investigations, even with a known id. The
-backend returns not-found without confirming existence.
-
-### F. Anomaly review
-Open a profiled dataset -> choose a numeric metric, date column, granularity
-and method -> receive measured deviations with baseline, magnitude, period,
-explanation and limitations. No source rows are changed.
-
-## MVP scope
-
-Included:
-- CSV/XLSX/XLS ingestion, profiling, preview and deletion.
-- Verified natural-language analysis with SQL, result, chart, insights and
-  evidence.
-- Conversations, dashboards, data models, reports, exports and workspace auth.
-- Dataset rename, persisted-result CSV/XLSX export, quality score and
-  deterministic anomaly detection.
-- Deterministic evaluation suite and security-focused tests.
-
-Deliberately not in v1.0:
-- Token-by-token AI streaming (the current pipeline is a bounded synchronous
-  request/response; adding streaming would require a new contract and recovery
-  semantics).
-- A controlled data-repair workflow (requires preview, approval, derived
-  dataset and audit design; unsafe to bolt on).
-- Autonomous background actions, automatic publishing or automatic repair.
-
-## PRD - functional requirements
-
-| ID | Requirement | Status |
-|---|---|---|
-| FR-1 | Ingest supported tabular files with size/type validation | Implemented |
-| FR-2 | Profile columns and expose measured quality observations | Implemented |
-| FR-3 | Generate, validate and execute read-only SQL against one dataset | Implemented |
-| FR-4 | Show result, chart, insights and evidence; persist the analysis | Implemented |
-| FR-5 | Support follow-up conversation turns with bounded context | Implemented |
-| FR-6 | Build persistent dashboards from verified analyses | Implemented |
-| FR-7 | Build multi-table models with accepted relationships | Implemented |
-| FR-8 | Build, export, share and schedule reports | Implemented |
-| FR-9 | Enforce workspace membership and viewer/editor/admin/owner roles | Implemented; live identity not verified |
-| FR-10 | Rename a dataset without renaming its physical table | Implemented |
-| FR-11 | Export a completed analysis as CSV/XLSX without re-running SQL | Implemented |
-| FR-12 | Show a documented heuristic quality score | Implemented |
-| FR-13 | Detect statistical anomalies in a numeric time series | Implemented |
-| FR-14 | Stream partial AI responses with cancellation/recovery | Not started (v1.1) |
-| FR-15 | Propose, preview and approve data repairs into a derived dataset | Not started (v1.1) |
-
-## Non-functional requirements
-
-- **Security:** read-only SQL, single statement, dataset/table isolation,
-  dangerous-function blocking, row/byte/time limits, formula-injection defense,
-  same-origin mutation checks, no browser-held server secrets.
-- **Reliability:** clean error envelope, no stack traces, deterministic
-  degradation when AI/email is unavailable, bounded requests.
-- **Privacy:** only bounded/redacted samples may reach an LLM; workspace-scoped
-  queries; no secrets in logs.
-- **Accessibility/responsiveness:** semantic controls, keyboard dialogs, mobile
-  navigation, stacked layouts and readable tables at 390px.
-- **Testability:** deterministic tests use real PostgreSQL where behavior
-  depends on SQL, and scripted AI providers rather than live calls.
-
-## Prioritization and scope decisions
-
-| Priority | Decision | Reason |
-|---|---|---|
-| Must | Verified SQL pipeline and evidence | The product's differentiator and trust boundary |
-| Must | Workspace authorization | Multi-tenant data cannot rely on UI hiding |
-| Must | Exports and reports | Analytical work must leave the app |
-| Should | Quality score and anomaly detection | High user value, deterministic and bounded |
-| Could | Streaming and repair | Valuable but materially larger/riskier |
-| Won't (v1.0) | Autonomous AI writes/publishing | Violates the approval principle |
-
-## Success metrics
-
-These are proposed measures, not measured production results:
-
-- Analysis completion rate (completed / requested) and validation-rejection rate.
-- Median time from upload to first verified answer.
-- Fraction of analyses reopened, exported or added to a dashboard/report.
-- Unauthorized-resource attempts rejected without data leakage.
-- Deterministic suite pass rate and live-provider error rate.
-- Anomaly review rate (how often a user inspects the explanation/limitations).
-
-No customer counts, revenue, traffic or performance-improvement claims are made.
-
-## Risks and trade-offs
-
-| Risk | Mitigation |
+| | |
 |---|---|
-| Model proposes unsafe SQL | Parse the AST, allow-list read-only selects, re-validate before execution, run read-only with limits |
-| Model hallucinates numbers | Derive summaries/insights from results and verify numeric claims |
-| Cross-workspace data leak | Central resource authorization, 404 for foreign ids, server-derived user/workspace |
-| Large uploads/results exhaust resources | Byte caps, query timeout, row/result limits, bounded samples |
-| AI outage blocks the app | Non-AI features keep working; AI endpoints return a clear 503 |
-| Heuristic score misread as truth | Document formula and label it as a heuristic in UI and docs |
-| Anomaly misread as causation | Explain the baseline, label it statistical, include limitations, no AI in detection |
-| Streaming adds duplicate/persisted-message bugs | Deferred to v1.1 rather than weakening the verified pipeline |
+| **Document type** | Product Overview |
+| **Product** | Souly — AI-assisted data analysis and business intelligence workspace |
+| **Audience** | Product, engineering, design, QA, and portfolio reviewers |
+| **Status** | Portfolio document; implementation and verification status must be read separately |
+| **Last reviewed** | 2026-12-10 |
+| **Related document** | [Master PRD](PRD/Souly_PRD.md) |
 
-## Roadmap
+## 1. Product at a glance
 
-### v1.0 (this repository)
-Verified analysis, workspace foundation, reporting, quality score, anomaly
-detection, evaluation suite and production-ready configuration.
+Souly is an AI-assisted analytics workspace that helps people turn business data files into inspectable analysis, charts, dashboards, and reports. A user uploads structured data, asks a question in natural language, and receives an answer backed by a SQL query that the application validates and executes against PostgreSQL.
 
-### v1.1
-- Token streaming with explicit cancellation, timeout, idempotency and
-  persistence semantics, behind the same provider abstraction.
-- Controlled data repair: detection -> proposed correction -> explanation ->
-  preview -> explicit approval -> derived dataset -> audit trail; source data
-  immutable.
-- More browser E2E coverage with authenticated accounts.
-- Live Gemini parity verification and production deployment.
+Souly is designed around a clear trust boundary:
 
-### Later
-Shared rate limiting/scheduler infrastructure, richer anomaly methods and
-alerting, scheduled refresh for derived data, and organization-level governance.
+**AI proposes. The backend validates and executes. The database supplies the numbers. The user reviews and decides.**
+
+The model does not receive database credentials and does not execute SQL. Generated SQL is treated as untrusted input, independently checked by the backend, and executed through a read-only path with safety limits. Results, summaries, charts, and evidence are made available for review and reuse.
+
+## 2. The problem
+
+Business teams often have useful information in CSV and Excel exports but cannot quickly turn it into a reliable answer. They may need to wait for someone who knows SQL, move between tools to create charts and reports, or rely on a general-purpose chatbot that can produce plausible but unsupported numbers.
+
+The underlying problem is not simply writing SQL. It is helping users obtain an answer that is:
+- relevant to the business question;
+- calculated from the uploaded data rather than invented by a model;
+- inspectable through the query, results, and supporting evidence;
+- reusable in dashboards and reports; and
+- handled within clear data-access and execution boundaries.
+
+## 3. Target users
+
+The following audience positioning is a product hypothesis based on the workflows and capabilities implemented. It is not a claim that customer interviews or market validation have been completed.
+
+### Primary audience — Business analysts
+
+People who work with operational or business datasets, need to answer ad-hoc questions, and prepare findings for stakeholders. They benefit from natural-language analysis while retaining access to SQL, result rows, evidence, and exportable deliverables.
+
+### Secondary audience — Founders and business operators
+
+People in small teams who need to understand sales, operations, or other business data without writing SQL for every question. They need a quick first pass and a way to inspect the numbers before acting on them.
+
+### Supporting users — Reviewers and workspace administrators
+
+- **Analytical reviewers** inspect SQL, results, evidence, and answer quality; they can contribute human evaluation.
+- **Workspace administrators** manage membership, roles, and access boundaries.
+
+These personas and audience priorities remain hypotheses until validated through user research.
+
+## 4. Product vision
+
+Make a trustworthy AI analyst available wherever business data lives in structured files: ask a question, inspect the verified result and its evidence, and turn useful analysis into a dashboard or report without losing traceability.
+
+## 5. Core user experience
+
+The main product journey is:
+
+1. **Upload** — Add a supported CSV, Excel, or JSON dataset.
+2. **Understand the data** — Souly ingests the file, detects schema information, profiles columns, and makes the dataset available for analysis.
+3. **Ask** — The user asks a business question in natural language.
+4. **Plan and generate** — The AI-assisted pipeline creates an analysis plan and proposes SQL.
+5. **Validate** — Backend validation checks the SQL against allowed query rules and the selected dataset or data model.
+6. **Execute** — The backend runs the accepted query through a read-only execution path with configured limits.
+7. **Review** — The user can inspect results, SQL, charts, summaries, insights, and evidence.
+8. **Reuse** — Completed analyses can be used in conversations, dashboards, and reports, and exported where supported.
+
+## 6. Main product capabilities
+
+| Capability | Product value | Implementation / verification note |
+|---|---|---|
+| CSV, Excel, and JSON ingestion | Bring common structured business files into one workspace | Implemented; consult the feature register for verification detail |
+| Data profiling and schema handling | Understand columns and data quality before analysis | Implemented |
+| Natural-language analysis | Ask business questions without manually writing every query | Implemented; live-model behavior is not equivalent to a complete quality benchmark |
+| SQL generation and validation | Convert a question into a constrained, inspectable query | Implemented; SQL safety is independently enforced by backend code |
+| Read-only SQL execution | Calculate answers from database results while protecting source data | Implemented with execution safeguards |
+| Evidence-backed insights | Review the data supporting generated findings | Implemented; quality still requires evaluation and human review |
+| Charts and visual summaries | Understand results visually | Implemented |
+| Conversations and follow-ups | Continue analysis with bounded conversational context | Implemented |
+| Data models and multi-table analysis | Analyze related datasets through accepted relationships | Implemented; verify individual workflows against the feature register |
+| Dashboards | Organize and revisit completed analyses | Implemented; some builder workflows require further verification |
+| Reports and exports | Turn analyses into stakeholder-ready deliverables | Report builder and PDF/PPTX export paths are implemented; end-to-end status is tracked separately |
+| Statistical anomaly detection | Identify unusual metric behavior over time | Implemented using statistical methods, not an LLM |
+| Human review | Capture reviewer judgments on completed analyses | Implemented |
+| AI observability | Inspect AI execution traces and operational behavior | Langfuse Cloud monitoring is working in the user's verified setup; availability depends on environment configuration |
+
+## 7. AI quality, evaluation, and monitoring
+
+Souly uses multiple complementary mechanisms. They answer different questions and should not be described as one interchangeable accuracy score.
+
+### Programmatic evaluation
+
+A deterministic evaluation suite contains **60 golden cases** across core analysis, multi-table analysis, and adversarial scenarios. It checks pipeline behavior such as SQL validity, execution, result matching, clarification behavior, unsafe-query rejection, and evidence grounding. The suite uses scripted providers for reproducibility; it tests pipeline guarantees and regressions, not live model quality by itself.
+
+### LLM-as-a-Judge
+
+An advisory LLM evaluation layer scores generated answer text against a defined rubric, including factual accuracy, relevance, evidence groundedness, completeness where a reference answer exists, and clarity. Deterministic safeguards independently re-check numeric claims and unsupported claims. Judge output is advisory and is not treated as ground truth or as a standalone product accuracy metric.
+
+### Human evaluation
+
+Reviewers can assess completed analyses using the verdicts **correct**, **partially correct**, **incorrect**, or **cannot determine**, with a quality rating and optional feedback. Human review is an independent quality signal, not an automatic rewrite of the analysis.
+
+### Langfuse monitoring and observability
+
+Langfuse Cloud is integrated and working in the user's verified environment for AI monitoring and trace inspection. The instrumentation is designed to make analysis execution and AI-related steps observable. Langfuse configuration is environment-dependent; an environment without the required configuration may run without tracing. Monitoring does not itself certify that an answer is correct.
+
+**Together:** programmatic evaluation checks deterministic behavior, LLM-as-a-Judge provides an additional rubric-based assessment, human evaluation captures reviewer judgment, and Langfuse supports operational observability.
+
+## 8. Product principles
+
+1. **AI proposes; application code enforces.** Model output is untrusted until it passes backend validation.
+2. **Numbers come from execution.** Reported numeric results must be grounded in executed query results, not model memory.
+3. **Evidence remains inspectable.** Users should be able to review the SQL, result, and supporting evidence.
+4. **Read-only by default.** AI analysis does not silently modify uploaded source data.
+5. **Access is enforced server-side.** Workspace isolation must not depend on frontend visibility.
+6. **Uncertainty is explicit.** Statistical anomalies and possible explanations are not proof of causation.
+7. **Evaluation signals stay distinct.** Programmatic checks, judge scores, human reviews, and monitoring traces serve different purposes.
+8. **Degrade honestly.** Missing provider or observability configuration should produce a clear unavailable or untraced state, not fabricated success.
+
+## 9. Scope boundaries
+
+### In the current product scope
+
+- Structured-file ingestion and dataset profiling.
+- Natural-language analysis through a validated, read-only SQL pipeline.
+- Result review, charts, insights, and evidence.
+- Conversations and follow-up analysis.
+- Data models and multi-table analysis.
+- Dashboards, reports, and supported exports.
+- Statistical anomaly detection.
+- Programmatic evaluation, LLM-as-a-Judge, human evaluation, and Langfuse monitoring.
+
+### Not part of the current architecture
+
+- **RAG or a vector database:** the current analytics workflow operates on structured data stored in PostgreSQL; it is not a RAG-first product.
+- **LangChain or LangGraph orchestration:** these are not required by the current implementation and are not part of the chosen architecture.
+- **Autonomous source-data modification:** AI-generated changes to original datasets are not part of the current product behavior.
+- **A claim of public production availability:** the repository audit identified the product as pre-launch; a public production deployment must not be implied.
+
+Features such as reliable token streaming and a controlled data-repair workflow have been treated as future work in the existing PRD.
+
+## 10. Success measures
+
+The following are proposed product measures, not measured production outcomes. No customer adoption, revenue, production baseline, or achieved improvement is claimed here.
+
+| Measure | Definition / purpose |
+|---|---|
+| Weekly Successfully Completed Analyses | Candidate North Star: count of analyses successfully completed during a week |
+| Analysis completion rate | Completed analysis requests divided by eligible analysis requests |
+| Time to first verified answer | Time from a user's first eligible question to a completed verified analysis |
+| Upload success rate | Successful dataset ingestions divided by upload attempts |
+| Analysis reuse rate | Share of completed analyses later reopened, exported, or added to a dashboard/report |
+| Evidence review rate | Share of completed analyses where users inspect SQL or evidence |
+| Human review coverage | Share of eligible completed analyses receiving a human evaluation |
+| Unsafe-query rejection rate | Share of identified unsafe SQL proposals rejected by validation |
+| Evaluation-suite pass rate | Pass rate for the deterministic golden evaluation suite, tracked by version |
+| Provider and pipeline reliability | AI provider errors, analysis failures, and latency, monitored over time |
+
+The candidate North Star and supporting measures require event definitions, instrumentation, baselines, and validation before targets are set.
+
+## 11. Key risks and mitigations
+
+| Risk | Product / technical mitigation |
+|---|---|
+| AI proposes unsafe SQL | Parse and validate SQL independently; enforce read-only execution and resource limits |
+| Answer is safe but answers the wrong question | Clarification behavior, visible SQL/results, programmatic evaluation, and human review |
+| Narrative contains unsupported claims | Evidence checks and deterministic safeguards; keep reviewer judgment available |
+| Users mistake anomaly detection for causation | Explain the statistical method, baseline, and limitations |
+| Workspace data is exposed across users | Server-side authorization and workspace-scoped resource access |
+| Monitoring is mistaken for quality assurance | Explain that Langfuse traces execution; evaluation and review assess answer quality |
+| Evaluation scores are overinterpreted | Keep programmatic, LLM-judge, and human results separate; do not present judge scores as accuracy |
+| Pre-launch readiness is overstated | Track production deployment, live integrations, and end-to-end verification separately |
+
+## 12. Open product questions
+
+1. Validate the primary audience and highest-value workflows through user interviews.
+2. Establish production event instrumentation and baseline metrics before setting KPI targets.
+3. Complete end-to-end verification of dashboard-builder and report workflows.
+4. Confirm deployment configuration for Langfuse in each target environment.
+5. Define the release criteria for any future streaming or controlled data-repair work.
+
+## 13. Related documentation
+
+- [Master PRD](PRD/Souly_PRD.md)
+- [Evaluation Framework](../testing/EVALUATION.md)
+- [AI Architecture](../architecture/AI.md)
+- [Feature Implementation & Verification Register](FEATURE_IMPLEMENTATION_AND_VERIFICATION_REGISTER.md)
